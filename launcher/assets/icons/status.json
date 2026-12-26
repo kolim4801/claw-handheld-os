@@ -1,0 +1,52 @@
+{
+  "size": [
+    192,
+    96
+  ],
+  "cell": [
+    96,
+    96
+  ],
+  "palette": [
+    "060606",
+    "0d0b09",
+    "584935",
+    "8f784f",
+    "c2af92",
+    "d8b477",
+    "f2ebde"
+  ],
+  "transparency": true,
+  "bit_depth": 4,
+  "icons": [
+    {
+      "name": "battery",
+      "source_rect": [
+        0,
+        0,
+        96,
+        96
+      ],
+      "reduced_rgba_bytes": 558
+    },
+    {
+      "name": "charging",
+      "source_rect": [
+        96,
+        0,
+        96,
+        96
+      ],
+      "reduced_rgba_bytes": 1100
+    }
+  ],
+  "bytes": 732,
+  "sha256": "5d11009c687e863cf438148173f76770058edd4641e6827c6d70f805c1cabb73",
+  "decoded_rgba_bytes": 73728,
+  "battery_fill_rect": [
+    18,
+    37,
+    52,
+    20
+  ]
+}

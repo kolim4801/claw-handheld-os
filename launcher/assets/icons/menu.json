@@ -1,0 +1,123 @@
+{
+  "size": [
+    288,
+    288
+  ],
+  "cell": [
+    96,
+    96
+  ],
+  "palette": [
+    "000000",
+    "0d0b09",
+    "060606",
+    "f2ebde",
+    "8f784f",
+    "584935",
+    "d8b477",
+    "c2af92"
+  ],
+  "transparency": true,
+  "bit_depth": 8,
+  "icons": [
+    {
+      "name": "games",
+      "source_rect": [
+        0,
+        0,
+        96,
+        96
+      ],
+      "reduced_rgba_bytes": 1100
+    },
+    {
+      "name": "browser",
+      "source_rect": [
+        96,
+        0,
+        96,
+        96
+      ],
+      "reduced_rgba_bytes": 1020
+    },
+    {
+      "name": "ai",
+      "source_rect": [
+        192,
+        0,
+        96,
+        96
+      ],
+      "reduced_rgba_bytes": 1077
+    },
+    {
+      "name": "wifi",
+      "source_rect": [
+        0,
+        96,
+        96,
+        96
+      ],
+      "reduced_rgba_bytes": 1157
+    },
+    {
+      "name": "bluetooth",
+      "source_rect": [
+        96,
+        96,
+        96,
+        96
+      ],
+      "reduced_rgba_bytes": 832
+    },
+    {
+      "name": "screencast",
+      "source_rect": [
+        192,
+        96,
+        96,
+        96
+      ],
+      "reduced_rgba_bytes": 1662
+    },
+    {
+      "name": "agy",
+      "source_rect": [
+        0,
+        192,
+        96,
+        96
+      ],
+      "reduced_rgba_bytes": 1106
+    },
+    {
+      "name": "codex",
+      "source_rect": [
+        96,
+        192,
+        96,
+        96
+      ],
+      "reduced_rgba_bytes": 908
+    },
+    {
+      "name": "claude",
+      "source_rect": [
+        192,
+        192,
+        96,
+        96
+      ],
+      "reduced_rgba_bytes": 1482
+    }
+  ],
+  "bytes": 4382,
+  "sha256": "0bc992acde42c6a4f56c23f46f02b68b17b958ba801eb0f6a5ade7a802259080",
+  "decoded_rgba_bytes": 331776,
+  "transparent_rgb": [
+    0,
+    0,
+    0
+  ],
+  "color_type": 3
+}

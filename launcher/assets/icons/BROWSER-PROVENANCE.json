@@ -1,0 +1,157 @@
+{
+  "provider": "PixelLab",
+  "tool": "create_image_pro_flash",
+  "date": "2026-10-08",
+  "scope": "Generation records cover Prime Video and YouTube. Source rectangles describe the current atlas.",
+  "native_size": [
+    96,
+    96
+  ],
+  "style_reference": {
+    "source_image_id": "9522c0fb-9833-55d6-a34a-5f2f09835b8d",
+    "source": "Existing PixelLab gamepad icon from assets/icons/menu.png",
+    "traits": [
+      "color_palette",
+      "outline",
+      "detail",
+      "shading"
+    ]
+  },
+  "icons": [
+    {
+      "name": "prime-video",
+      "job_id": "8090185c-7d4f-4b97-a7d6-da25b68d87ee",
+      "source_image_id": "0fe681a8-e6f4-54d0-aa0d-6cac765925cb",
+      "prompt": "One centered Prime Video streaming icon: a large simple right-pointing cream play triangle inside a compact cream and antique-brass rounded video screen outline, with the recognizable Amazon curved smile arrow directly underneath the screen. The smile is a single bold upward-curving brass stroke ending in a small arrowhead on the right. Exactly one play triangle and one smile arrow; make both clear at small size. Match the reference gamepad icon as a coherent set for an accessible handheld launcher. Minimal hacker terminal pixel art interface glyph, crisp pixel grid, chunky clean geometry, large instantly recognizable silhouette, no fine detail. Strict warm palette only: cream #f2ebde, brass #d8b477, muted brown #584935, dark ink #0d0b09. Flat colours, no gradients, no dithering, no glow, no shadows outside the object, no extra background panel. High contrast on a nearly black background, centered with generous transparent margins, consistent scale with reference. No wording, letters, labels or numbers.",
+      "seed": 7113,
+      "source_rect": [
+        0,
+        0,
+        96,
+        96
+      ],
+      "requested_size": [
+        96,
+        96
+      ],
+      "original_size": [
+        96,
+        96
+      ],
+      "reduced_size": [
+        96,
+        96
+      ],
+      "original_bytes": 2901,
+      "reduced_bytes": 1126,
+      "original_sha256": "d84e0e61f909687b72f7e5d43710d841dbbe22d1f372943a90b6b334ec4d3155",
+      "reduced_sha256": "164cd21a1f05f8ee95550dc7ea62838b314d1d66cf028bcdaf25a35c250968d7",
+      "download_url": "https://api.pixellab.ai/mcp/images/8090185c-7d4f-4b97-a7d6-da25b68d87ee/download"
+    },
+    {
+      "name": "youtube",
+      "job_id": "94ce4ae0-dc29-496e-8b06-e6241aa1b63a",
+      "source_image_id": "1bf42914-5d84-5ec5-b7c6-deadbf979c91",
+      "prompt": "One centered YouTube streaming icon: the instantly recognizable broad rounded rectangle video lozenge with a single large right-pointing dark play triangle cut out in the center. Use a cream lozenge with restrained antique-brass rim or pixel edge highlight; transparent outside. Clean bold silhouette with simple gently stepped rounded corners. No other object. Match the reference gamepad icon as a coherent set for an accessible handheld launcher. Minimal hacker terminal pixel art interface glyph, crisp pixel grid, chunky clean geometry, large instantly recognizable silhouette, no fine detail. Strict warm palette only: cream #f2ebde, brass #d8b477, muted brown #584935, dark ink #0d0b09. Flat colours, no gradients, no dithering, no glow, no shadows outside the object, no extra background panel. High contrast on a nearly black background, centered with generous transparent margins, consistent scale with reference. No wording, letters, labels or numbers.",
+      "seed": 7114,
+      "source_rect": [
+        96,
+        0,
+        96,
+        96
+      ],
+      "requested_size": [
+        96,
+        96
+      ],
+      "original_size": [
+        96,
+        96
+      ],
+      "reduced_size": [
+        96,
+        96
+      ],
+      "original_bytes": 3736,
+      "reduced_bytes": 928,
+      "original_sha256": "943ac130cc77ec003bd346f37057e380444c9747ae0b4d69f8de8f38b48a0ace",
+      "reduced_sha256": "6edfc79e722c1a89cda2baba40fd793d1bfbe4707bf1d2f1e8cb241273714649",
+      "download_url": "https://api.pixellab.ai/mcp/images/94ce4ae0-dc29-496e-8b06-e6241aa1b63a/download"
+    },
+    {
+      "name": "goodoldgames",
+      "source_rect": [
+        0,
+        96,
+        96,
+        96
+      ]
+    },
+    {
+      "name": "github",
+      "source_rect": [
+        96,
+        96,
+        96,
+        96
+      ]
+    },
+    {
+      "name": "internet-archive",
+      "source_rect": [
+        0,
+        192,
+        96,
+        96
+      ]
+    },
+    {
+      "name": "wikipedia",
+      "source_rect": [
+        96,
+        192,
+        96,
+        96
+      ]
+    }
+  ],
+  "packing": {
+    "size": [
+      288,
+      288
+    ],
+    "cell": [
+      96,
+      96
+    ],
+    "palette": [
+      "000000",
+      "060606",
+      "584935",
+      "d8b477",
+      "8f784f",
+      "0d0b09",
+      "f2ebde",
+      "c2af92"
+    ],
+    "transparency": true,
+    "transparent_rgb": [
+      0,
+      0,
+      0
+    ],
+    "bit_depth": 8,
+    "color_type": 3,
+    "bytes": 2907,
+    "sha256": "bddb596d6f53a6e9612499716875d8a8785ee3a0fc38eadcae0972ed5c45df31",
+    "decoded_rgba_bytes": 331776,
+    "order": [
+      "prime-video",
+      "youtube",
+      "goodoldgames",
+      "github",
+      "internet-archive",
+      "wikipedia"
+    ]
+  }
+}

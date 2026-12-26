@@ -1,0 +1,102 @@
+{
+  "provider": "PixelLab",
+  "tool": "create_image_pro_flash",
+  "date": "2026-10-07",
+  "native_size": [
+    96,
+    96
+  ],
+  "icons": [
+    {
+      "name": "games",
+      "job_id": "ee0ddfb2-9e74-4530-b93c-94e37187000d",
+      "prompt": "A single instantly recognizable game controller icon for an accessible handheld launcher, centered, front view, large bold geometric silhouette, two simple sticks and a D-pad and four simple buttons. Minimal hacker terminal pixel art interface glyph, crisp pixel grid, clean thick edges, no lettering, no numbers, no background panel, no glow, no shadows outside the object, no gradients, no dithering, no tiny detail. Strict warm palette only: cream #f2ebde, brass #d8b477, muted brown #584935, dark ink #0d0b09. High contrast on a nearly black background. Consistent simple flat pixel art suitable display at 2x nearest scaling, generous transparent margin around the icon.",
+      "seed": 7107
+    },
+    {
+      "name": "browser",
+      "job_id": "3110758d-490f-48f5-886b-86266c96ad03",
+      "prompt": "One centered interface icon showing a simple globe inside a compact retro browser window frame, single clean globe grid, no text and no symbols for window buttons. Match the reference gamepad icon as a coherent set for an accessible handheld launcher. Minimal hacker terminal pixel art glyph. Crisp pixel grid, chunky clean geometry, large recognizable silhouette, no fine detail. Strict warm palette: cream #f2ebde, brass #d8b477, muted brown #584935, ink #0d0b09. Flat colours, no gradients, no dithering, no glow or extra background, no shadows outside icon. High contrast on nearly black. Generous transparent margins, consistent scale with reference. No wording, labels or numbers.",
+      "seed": 7108
+    },
+    {
+      "name": "ai",
+      "job_id": "13318a7a-1631-45b4-bded-ddcc60efb47f",
+      "tool": "create_image_pro_flash",
+      "date": "2026-10-27",
+      "style_image": "games icon (this atlas, cell 0)",
+      "palette": "the atlas palette (PixelLab palette mode)",
+      "prompt": "One centered abstract interface icon for an AI assistant app: a single large smooth round ball, a plain sphere mascot face with only two short tilted vertical oval eyes (rounded capsules, slanted to the right, side by side, slightly right of centre), no mouth, no nose, no other features. Minimal and abstract like a modern app logo. Cream sphere with a brass and muted brown shaded crescent on its lower left edge, dark ink eyes, thin ink outline. Match the reference gamepad icon as a coherent set for an accessible handheld launcher. Crisp pixel grid, chunky clean geometry, large recognizable round silhouette, no fine detail. Flat colours, no gradients, no dithering, no glow, no background panel, no shadow outside the ball. High contrast on nearly black. Generous transparent margins, same size and weight as the reference. No wording, labels or numbers.",
+      "seed": 7122,
+      "hand_edit": "eyes redrawn larger as two slanted ink capsules (radius 3.3 px, same tilt) so the ball reads like the official Grok Bot app icon",
+      "replaces": "terminal (Terminal moved to the Power dialog; the card opens the AI app, 2026-10-27); the earlier robot head (job 1a2de95f-9d66-4aa5-ad08-4dfa65b36055) was replaced the same day"
+    },
+    {
+      "name": "wifi",
+      "job_id": "9c8cd40a-a507-418f-b3b3-a990070b8cef",
+      "prompt": "One centered interface icon showing three thick widely spaced wireless signal arcs over a small square dot, a single clear Wi-Fi symbol. Match the reference gamepad icon as a coherent set for an accessible handheld launcher. Minimal hacker terminal pixel art glyph. Crisp pixel grid, chunky clean geometry, large recognizable silhouette, no fine detail. Strict warm palette: cream #f2ebde, brass #d8b477, muted brown #584935, ink #0d0b09. Flat colours, no gradients, no dithering, no glow or extra background, no shadows outside icon. High contrast on nearly black. Generous transparent margins, consistent scale with reference. No wording, labels or numbers.",
+      "seed": 7110
+    },
+    {
+      "name": "bluetooth",
+      "job_id": "125f17e7-9842-4f74-a5d3-4a565f5255f6",
+      "prompt": "One centered interface icon showing a bold large Bluetooth rune, the conventional angular vertical stem with two triangular lobes, one instantly recognizable standard connectivity symbol. Match the reference gamepad icon as a coherent set for an accessible handheld launcher. Minimal hacker terminal pixel art glyph. Crisp pixel grid, chunky clean geometry, large recognizable silhouette, no fine detail. Strict warm palette: cream #f2ebde, brass #d8b477, muted brown #584935, ink #0d0b09. Flat colours, no gradients, no dithering, no glow or extra background, no shadows outside icon. High contrast on nearly black. Generous transparent margins, consistent scale with reference. No wording, labels or numbers.",
+      "seed": 7111
+    },
+    {
+      "name": "screencast",
+      "job_id": "c6bb25cd-fd39-4f68-bf96-61381835a04b",
+      "prompt": "One centered interface icon showing a compact screen outline with three thick casting signal arcs radiating into its bottom left corner, a single conventional screen casting symbol. Match the reference gamepad icon as a coherent set for an accessible handheld launcher. Minimal hacker terminal pixel art glyph. Crisp pixel grid, chunky clean geometry, large recognizable silhouette, no fine detail. Strict warm palette: cream #f2ebde, brass #d8b477, muted brown #584935, ink #0d0b09. Flat colours, no gradients, no dithering, no glow or extra background, no shadows outside icon. High contrast on nearly black. Generous transparent margins, consistent scale with reference. No wording, labels or numbers.",
+      "seed": 7112
+    },
+    {
+      "name": "battery",
+      "job_id": "ffa71378-cf28-4ed6-a5ce-c3f3e58c9429",
+      "prompt": "A minimalist empty horizontal battery status outline icon for a handheld Linux terminal launcher. Side view, perfectly straight rectangular hollow battery body with a small positive terminal cap on the right, wide flat inner empty rectangle so software can fill the battery level. No text, no number, no decoration. Crisp cream outline and muted antique brass tiny highlights, sparse geometric hacker terminal pixel art. Transparent background. Centered with generous transparent margin. Same palette and visual language as reference.",
+      "seed": 1124
+    },
+    {
+      "name": "charging",
+      "job_id": "ff15a45e-acd0-46d5-8d44-01ae6ebaef33",
+      "prompt": "A minimalist single lightning bolt charging status icon for a handheld Linux terminal launcher. One angular lightning bolt silhouette only, cream with muted antique brass inner highlight. No text, no number, no battery, no shadow, no decoration. Crisp geometric hacker terminal pixel art, transparent background, centered. Same palette and visual language as reference.",
+      "seed": 1125
+    }
+  ],
+  "palette_reduction_tool": "reduce_colors",
+  "dithering": "none",
+  "reduction_jobs": [
+    "33f51fef-72c3-4461-bd01-de6ef0430a2e",
+    "859a8c24-17f0-45ec-a015-8590adc6ac40"
+  ],
+  "packing": "See menu.json and status.json for the individual atlas formats.",
+  "controller_indicator": "reuses menu games icon",
+  "battery_level": "brass fill inside PixelLab outline, charging uses PixelLabbolt",
+  "ai_submenu": {
+    "date": "2026-11-19",
+    "style_image": "games icon (unchanged cell 0)",
+    "tool": "create_image_pro_flash",
+    "packing": "Third row in menu.png. Opaque pixels mapped to the existing indexed palette without dithering.",
+    "icons": [
+      {
+        "name": "agy",
+        "job_id": "f4986da0-57b4-419c-951e-772bc924544d",
+        "seed": 7131,
+        "prompt": "Google Antigravity's emblem as a compact standalone pixel logo: one thick curved inverted U arch shaped like a rounded A without a crossbar, two separated feet, with one small four-point spark in the open center. Cream main silhouette and brass at each foot. A 96x96 native pixel-art launcher logo. Existing reference is for style only, never depict a controller. One centered front-facing glyph, bold compact silhouette occupying roughly 66 by 66 pixels, generous transparent margin, crisp square pixel grid, simple flat cream and brass colors on transparency, dark ink details, no glow, gradients, shadow, square background, extra text or decorations."
+      },
+      {
+        "name": "codex",
+        "job_id": "8f9f91c3-13b3-453f-9705-e0212dc20e01",
+        "seed": 7133,
+        "prompt": "OpenAI Codex CLI emblem: a single small rounded lobed cloud silhouette with a clearly legible dark terminal chevron and short underscore centered inside; cream cloud with one brass edge. No frame. A 96x96 native pixel-art launcher logo. Existing reference is for style only, never depict a controller. One centered front-facing glyph, bold compact silhouette occupying roughly 66 by 66 pixels, generous transparent margin, crisp square pixel grid, simple flat cream and brass colors on transparency, dark ink details, no glow, gradients, shadow, square background, extra text or decorations."
+      },
+      {
+        "name": "claude",
+        "date": "2026-10-08",
+        "job_id": "b173ce58-2f19-45c5-b89f-c44099ad8405",
+        "source_image_id": "a7be3f2c-bdb8-54b0-ac21-e1fd341ac6ee",
+        "seed": 7115,
+        "prompt": "One centered Claude Code coding assistant icon: a compact retro terminal window frame containing one large recognizable twelve-ray sunburst asterisk, the Claude symbol, in cream and antique brass, with a small clean pair of code angle brackets beneath it. The radial asterisk is the main focus, thick short irregular rays around a small center, not a star, flower, gear or letter. The brackets are secondary and widely spaced. Match the reference gamepad icon as a coherent set for an accessible handheld launcher. Minimal hacker terminal pixel art interface glyph, crisp pixel grid, chunky clean geometry, large instantly recognizable silhouette, no fine detail. Strict warm palette only: cream #f2ebde, brass #d8b477, muted brown #584935, dark ink #0d0b09. Flat colours, no gradients, no dithering, no glow, no shadows outside the object, no extra background panel. High contrast on a nearly black background, centered with generous transparent margins, consistent scale with reference. No wording, letters, labels or numbers."
+      }
+    ]
+  }
+}
