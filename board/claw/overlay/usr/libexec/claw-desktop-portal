@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+runtime=/opt/claw-app-runtime/usr
+export XDG_DATA_DIRS="$runtime/share:/usr/share"
+export XDG_DESKTOP_PORTAL_DIR="$runtime/share/xdg-desktop-portal/portals"
+
+# The portal identifies apps through /proc. Use the host user namespace.
+exec "$runtime/lib/ld-linux-x86-64.so.2" --library-path "$runtime/lib" \
+    --argv0 xdg-desktop-portal "$runtime/libexec/xdg-desktop-portal" "$@"

@@ -1,0 +1,80 @@
+#!/bin/sh
+set -eu
+
+runtime=/usr/libexec/claw-app-runtime
+backend=
+desktop=
+trap 'if [ -n "$desktop" ]; then kill "$desktop" 2>/dev/null || :; fi; if [ -n "$backend" ]; then kill "$backend" 2>/dev/null || :; fi' EXIT
+trap 'exit 0' HUP INT TERM
+
+stop_portal() {
+    kill "$1" 2>/dev/null || :
+    ticks=20
+    while kill -0 "$1" 2>/dev/null; do
+        if [ "$ticks" -eq 0 ]; then
+            kill -KILL "$1" 2>/dev/null || :
+            break
+        fi
+        sleep 0.1
+        ticks=$((ticks - 1))
+    done
+    wait "$1" 2>/dev/null || :
+}
+
+# Bubblewrap supervises the portal in a separate PID namespace.
+is_wlr_owner() {
+    p=$1
+    [ "$p" = "$backend" ] && return 0
+    [ -n "$p" ] || return 1
+    exe=$(readlink "/proc/$p/exe") || return 1
+    [ "${exe##*/}" = xdg-desktop-portal-wlr ] || return 1
+    while [ "$p" -gt 1 ]; do
+        p=$(awk '/^PPid:/ {print $2; exit}' "/proc/$p/status" 2>/dev/null) || return 1
+        [ "$p" = "$backend" ] && return 0
+    done
+    return 1
+}
+
+wlr_live() {
+    wlr_pid=$(dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+        org.freedesktop.DBus.GetConnectionUnixProcessID string:org.freedesktop.impl.portal.desktop.wlr 2>/dev/null |
+        awk '$1 == "uint32" {print $2; exit}')
+    [ -n "$wlr_pid" ] && kill -0 "$wlr_pid" 2>/dev/null
+}
+
+if ! wlr_live; then
+    "$runtime" /opt/claw-miracast/bin/xdg-desktop-portal-wlr &
+    backend=$!
+    attempts=20
+    until wlr_live; do
+        [ "$attempts" -gt 0 ] || exit 1
+        if ! kill -0 "$backend" 2>/dev/null; then
+            wlr_live || exit 1
+            break
+        fi
+        sleep 0.1
+        attempts=$((attempts - 1))
+    done
+    # D-Bus activation may have won the race with our launch.
+    if ! is_wlr_owner "$wlr_pid"; then
+        stop_portal "$backend"
+        backend=
+        wlr_live || exit 1
+    fi
+fi
+/usr/libexec/claw-desktop-portal --replace &
+desktop=$!
+while kill -0 "$desktop" 2>/dev/null; do
+    if [ -n "$backend" ]; then
+        kill -0 "$backend" 2>/dev/null || break
+        kill -0 "$wlr_pid" 2>/dev/null || break
+    fi
+    (wlr_live) || break
+    sleep 0.1
+done
+stop_portal "$desktop"
+if [ -n "$backend" ]; then
+    stop_portal "$backend"
+fi
+trap - EXIT
+exit 1

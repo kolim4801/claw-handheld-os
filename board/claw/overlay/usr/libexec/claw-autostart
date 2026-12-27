@@ -1,0 +1,86 @@
+#!/bin/sh
+set -eu
+
+launcher=/opt/claw-sdl-launcher
+log_dir="${XDG_RUNTIME_DIR:-$HOME/.cache}/claw-log"
+compositor=
+compositor_start=
+p=$$
+while [ "$p" -gt 1 ]; do
+    if [ "$(cat "/proc/$p/comm" 2>/dev/null || :)" = labwc ]; then
+        compositor=$p
+        compositor_start=$(sed -n 's/^.*) //p' "/proc/$p/stat" 2>/dev/null | awk '{print $20}')
+        break
+    fi
+    parent=$(awk '/^PPid:/ {print $2; exit}' "/proc/$p/status" 2>/dev/null || :)
+    case $parent in ''|*[!0-9]*) break ;; esac
+    p=$parent
+done
+export DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
+printf "DBUS_SESSION_BUS_ADDRESS=%s\n" "$DBUS_SESSION_BUS_ADDRESS" > "$XDG_RUNTIME_DIR/dbus-session-addr" && chmod 0600 "$XDG_RUNTIME_DIR/dbus-session-addr"
+/usr/bin/dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP DISPLAY || :
+/usr/bin/wlr-randr --output eDP-1 --mode 1920x1200@60.000999Hz --adaptive-sync enabled >/dev/null 2>&1 || :
+
+cap_log() {
+    # Keep the first 256 KiB, then drain the pipe so writers never get SIGPIPE.
+    head -c 262144 > "$log_dir/$1.log" || :
+    cat >/dev/null
+}
+
+compositor_alive() {
+    if [ -n "$compositor" ]; then
+        [ -n "$compositor_start" ] && kill -0 "$compositor" 2>/dev/null || return 1
+        [ "$(sed -n 's/^.*) //p' "/proc/$compositor/stat" 2>/dev/null | awk '{print $20}')" = "$compositor_start" ]
+    else
+        [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -n "${WAYLAND_DISPLAY:-}" ] || return 1
+        awk -v sock="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" '
+            $8 == sock && $6 == "01" && $4 == "00010000" { found = 1; exit }
+            END { exit !found }
+        ' /proc/net/unix
+    fi
+}
+
+[ ! -x /usr/bin/mako ] || /usr/bin/mako 2>&1 | cap_log mako &
+
+supervise() {
+    while compositor_alive; do
+        began=$(date +%s)
+        "$@" &
+        child=$!
+        while kill -0 "$child" 2>/dev/null; do
+            if ! compositor_alive; then
+                kill -TERM "$child" 2>/dev/null || :
+                remaining=50
+                while kill -0 "$child" 2>/dev/null; do
+                    if [ "$remaining" -eq 0 ]; then
+                        kill -KILL "$child" 2>/dev/null || :
+                        break
+                    fi
+                    sleep 0.1
+                    remaining=$((remaining - 1))
+                done
+                wait "$child" || :
+                return 0
+            fi
+            sleep 1
+        done
+        wait "$child" || :
+        # Avoid a rapid loop after a failed launch. Normal game exit goes straight back.
+        if [ "$(($(date +%s) - began))" -lt 3 ]; then sleep 0.5; fi
+    done
+}
+
+supervise /usr/bin/pipewire 2>&1 | cap_log pipewire &
+supervise /usr/bin/wireplumber 2>&1 | cap_log wireplumber &
+supervise /usr/bin/pipewire -c pipewire-pulse.conf 2>&1 | cap_log pipewire-pulse &
+supervise "$launcher/services/build/claw-bridge" 2>&1 | cap_log bridge &
+supervise "$launcher/services/build/claw-display-output" guard 2>&1 | cap_log display-guard &
+supervise /usr/libexec/claw-portals 2>&1 | cap_log portals &
+if [ -x /usr/local/bin/claw-touchpad ]; then
+    supervise /usr/local/bin/claw-touchpad 2>&1 | cap_log claw-touchpad-stderr &
+fi
+if [ -x "$HOME/.local/bin/claw-keyboard" ]; then
+    "$HOME/.local/bin/claw-keyboard" hide &
+fi
+export QT_QPA_PLATFORM="wayland;xcb"
+supervise "$launcher/build/claw-launcher" --root "$launcher" 2>&1 | cap_log session

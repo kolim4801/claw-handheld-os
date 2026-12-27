@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+
+export LANG="${LANG:-C.UTF-8}"
+export XDG_RUNTIME_DIR=/run/user/1000
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=labwc
+export XDG_SESSION_DESKTOP=labwc
+export WLR_DRM_NO_MODIFIERS=1
+export NO_AT_BRIDGE=1 GTK_A11Y=none
+export MESA_DISK_CACHE_SINGLE_FILE=1 MESA_SHADER_CACHE_MAX_SIZE=2G MALLOC_ARENA_MAX=2 SDL_HINT_VIDEO_ALLOW_SCREENSAVER=0
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+if [ "${1:-}" = headless ]; then
+    export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman
+fi
+cd "$HOME"
+log_dir="${XDG_RUNTIME_DIR:-$HOME/.cache}/claw-log"
+mkdir -p -m 0700 "$log_dir"
+mkdir -p "$HOME/.local/state/claw" "$HOME/.local/state/wireplumber"
+if [ ! -L /tmp/dumps ] && [ ! -e /tmp/dumps ]; then mkdir -m 0700 /tmp/dumps || :; fi
+# Keep the session as the foreground process and drain output past the log cap.
+pipe_dir=$(mktemp -d "$log_dir/.labwc.XXXXXX")
+mkfifo "$pipe_dir/output"
+{
+    head -c 262144 > "$log_dir/labwc-start.log" || :
+    cat >/dev/null
+} < "$pipe_dir/output" &
+exec > "$pipe_dir/output" 2>&1
+rm -f "$pipe_dir/output"
+rmdir "$pipe_dir"
+exec /usr/bin/dbus-run-session -- /usr/bin/labwc -C /etc/claw/labwc \
+    -s /usr/libexec/claw-autostart

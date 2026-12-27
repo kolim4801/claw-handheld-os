@@ -1,0 +1,34 @@
+#!/bin/sh
+# SDL PNG keyboard compatibility
+# Always the PNG keyboard: the input-method seat admits only one keyboard.
+# Browser/OpenCode trackpad mode: the main-screen keyboard is suppressed, so the
+# keyboard button (W-g / W-v) drives the eDP-1 keyboard of claw-touchpad instead.
+rt=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+if [ -f "$rt/claw-sdl-keyboard.suppress" ] && [ -p "$rt/claw-osk-edp.fifo" ] &&
+   kill -0 "$(cat "$rt/claw-sdl-keyboard.suppress" 2>/dev/null)" 2>/dev/null; then
+    case "${1:-toggle}" in show|hide|toggle) ;; *) exit 2 ;; esac
+    timeout 1 sh -c 'printf "%s\n" "$1" > "$2"' sh "${1:-toggle}" "$rt/claw-osk-edp.fifo" && exit 0
+fi
+if [ -x /opt/claw-sdl-launcher/keyboard/wvkbd-claw ]; then
+    exec /opt/claw-sdl-launcher/integration/keyboard.sh "$@"
+fi
+# Serialize launcher requests; retain the existing keyboard's signal interface.
+exec 9>"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/claw-keyboard.launch.lock"
+flock -x 9
+pid=$(pgrep -u "$(id -u)" -f '^/usr/local/bin/wvkbd-mobintl --auto' | head -n 1)
+if [ -z "$pid" ]; then
+    /usr/local/bin/wvkbd-mobintl --auto --hidden -L 360 --fn 'DejaVu Sans Mono 28' \
+      -l german,coding,shortcuts --landscape-layers german,coding,shortcuts \
+      --bg 060606 --fg 17130f --fg-sp 584935 --text f2ebde --text-sp d8b477 \
+      9>&- >/dev/null 2>&1 &
+    pid=$!
+fi
+# wvkbd blocks these signals only after its initial Wayland/font setup.
+# Wait for that readiness before signalling; cold startup may exceed 200 ms.
+/usr/local/libexec/claw/claw-wait-signals "$pid" USR1 USR2 RTMIN || exit 1
+case "${1:-toggle}" in
+    show) kill -USR2 "$pid" ;;
+    hide) kill -USR1 "$pid" ;;
+    toggle) kill -s RTMIN "$pid" ;;
+    *) exit 2 ;;
+esac

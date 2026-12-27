@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+runtime=/opt/claw-app-runtime/usr
+unset PYTHONPATH
+export PYTHONHOME="$runtime"
+exec "$runtime/lib/ld-linux-x86-64.so.2" --library-path "$runtime/lib" \
+    "$runtime/bin/python3" -s -S -P -c '
+import os
+import sys
+os.environ.pop("PYTHONHOME", None)
+sys.path.insert(0, sys.prefix + "/lib/python3.14/site-packages")
+import runpy
+runpy.run_path("/usr/local/libexec/claw/touchpad.py", run_name="__main__")
+' "$@"

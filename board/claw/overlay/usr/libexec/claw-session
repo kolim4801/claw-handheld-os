@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+
+# Steam's launcher service and Proton inherit this ceiling before the desktop drops privileges.
+# Modern Wine/Proton games can open over 9,000 descriptors during startup.
+hard_nofile=$(ulimit -Hn)
+soft_nofile=$(ulimit -Sn)
+if [ "$hard_nofile" != unlimited ] && [ "$hard_nofile" -lt 65536 ]; then
+    ulimit -n 65536 || echo 'claw-session: could not raise the hard open-file limit to 65536' >&2
+fi
+soft_nofile=$(ulimit -Sn)
+if [ "$soft_nofile" != unlimited ] && [ "$soft_nofile" -lt 65536 ]; then
+    ulimit -Sn 65536 || echo 'claw-session: could not raise the soft open-file limit to 65536' >&2
+fi
+
+/bin/mkdir -p /run/user/1000
+/bin/chown 1000:1000 /run/user/1000
+/bin/chmod 0700 /run/user/1000
+
+case " $(cat /proc/cmdline) " in
+    *" claw.headless=1 "*)
+        exec /bin/su -s /bin/sh claw -c 'exec /usr/libexec/claw-user-session headless'
+        ;;
+esac
+
+# openvt creates a controlling terminal and switches the panel to the session.
+exec /usr/bin/openvt -c 1 -f -s -w -- \
+    /bin/su -s /bin/sh claw -c 'exec /usr/libexec/claw-user-session'

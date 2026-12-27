@@ -1,0 +1,194 @@
+#!/bin/sh
+set -eu
+
+usage() { echo 'Usage: claw-setup-subtitles [--medium] [--large-v3]'; }
+medium=no
+large=no
+for arg do
+    case "$arg" in
+        --medium) medium=yes ;;
+        --large-v3) large=yes ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+
+bundle=/opt/claw-sdl-launcher/integration/speech/npu
+tools=$bundle
+if [ ! -r "$tools/fetch_assets.py" ]; then
+    tools=$(CDPATH='' cd -P "$(dirname "$0")" && pwd)/../../../../../../runtime/speech/npu
+fi
+require_tool() {
+    [ -r "$tools/$1" ] || { echo "Install $1 in $bundle first." >&2; exit 1; }
+}
+require_tool fetch_assets.py
+if [ "$large" = yes ]; then require_tool derive_large_caption_model.py; fi
+command -v python3 >/dev/null || { echo 'Python 3 is required.' >&2; exit 1; }
+
+dest=$bundle
+if [ ! -d "$dest" ] || [ ! -w "$dest" ]; then
+    dest=${HOME:?Set HOME before downloading}/.local/share/claw-speech/models
+    mkdir -p "$dest"
+fi
+fetch() {
+    echo "Downloading and verifying Whisper $1 in $dest"
+    python3 "$tools/fetch_assets.py" "$dest" --model "$1"
+}
+manifest_has() {
+    awk -v name="./${2##*/}" '
+        length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ && $0 == $1 "  " name { found = 1 }
+        END { exit !found }
+    ' "$1"
+}
+model_integrity() {
+    model_dir=$1
+    shift
+    [ -f "$model_dir/.claw-ready.sha256" ] || return 1
+    for file in openvino_encoder_model.xml openvino_encoder_model.bin \
+                openvino_decoder_model.xml openvino_decoder_model.bin config.json preprocessor_config.json \
+                "$@"; do
+        [ -f "$model_dir/${file##*/}" ] && [ -s "$model_dir/${file##*/}" ] || return 1
+        manifest_has "$model_dir/.claw-ready.sha256" "$file" || return 1
+    done
+    (cd "$model_dir" && sha256sum -c .claw-ready.sha256 >/dev/null 2>&1)
+}
+derived_ready() {
+    [ -f "$1/.claw-source.sha256" ] || return 1
+    for file in "$source_dir"/*; do
+        manifest_has "$1/.claw-source.sha256" "$file" || return 1
+    done
+    (cd "$source_dir" && sha256sum -c "$1/.claw-source.sha256" >/dev/null 2>&1) || return 1
+    model_integrity "$1" "$source_dir"/*.xml "$source_dir"/*.bin "$source_dir"/*.json
+}
+speech_running() {
+    grep -aqE 'claw-npu-speech|/speech/npu/backend\.py|claw-dictation' /proc/[0-9]*/cmdline 2>/dev/null
+}
+dir_in_use() {
+    prefix=$(realpath "$1") || return 0
+    pattern=$(printf '%s\n' "$prefix" | sed 's/[][\\.^$*+?(){}|]/\\&/g') || return 0
+    for proc in /proc/[0-9]*; do
+        if grep -Eq "^[^/]*$pattern(/|$)" "$proc/maps" 2>/dev/null; then
+            return 0
+        elif [ "$?" -ne 1 ] && [ -O "$proc" ]; then
+            return 0
+        fi
+        if [ -O "$proc" ] && ! ls -a "$proc/fd" >/dev/null 2>&1; then
+            [ -O "$proc" ] && return 0
+        fi
+        readlink "$proc"/fd/* "$proc/cwd" "$proc"/map_files/* 2>/dev/null |
+            grep -Eq "^$pattern(/|$)" && return 0
+    done
+    return 1
+}
+if [ "$large" = yes ]; then
+    exec 9>"$dest/.claw-setup-subtitles.lock"
+    flock 9
+    for orphan in "$dest"/.large-v3.??????; do
+        [ -d "$orphan" ] && [ ! -L "$orphan" ] && [ -O "$orphan" ] || continue
+        [ -d "$orphan/link" ] && [ ! -L "$orphan/link" ] && continue  # Exchanged model, swept below.
+        rm -rf "$orphan"
+    done
+fi
+fetch small
+fetch tiny
+if [ "$medium" = yes ]; then fetch medium-int4; fi
+if [ "$large" = yes ]; then
+    fetch large-v3-int4
+    source_dir=$dest/whisper-large-v3-int4
+    derived=$dest/whisper-large-v3-int4-10s
+    if [ ! -e "$derived" ] && [ ! -L "$derived" ]; then
+        for backup in "$derived.bak" "$derived.bak".[0-9]*; do
+            [ -d "$backup" ] && model_integrity "$backup" || continue
+            mv -Tf "$backup" "$derived"
+            break
+        done
+    fi
+    prev_dir=
+    if derived_ready "$derived"; then
+        echo "Keeping existing derived model at $derived."
+    else
+        stage=$(mktemp -d "$dest/.large-v3.XXXXXX")
+        version=$dest/.large-v3-version.$$
+        while [ -e "$version" ] || [ -L "$version" ]; do version=${version}0; done
+        rel_stage=${version##*/}
+        tmp_link=$stage/link
+        save_exchanged_dir() {
+            if [ ! -L "$tmp_link" ] && [ -d "$tmp_link" ]; then
+                old_dir=${version}0
+                while [ -e "$old_dir" ] || [ -L "$old_dir" ]; do old_dir=${old_dir}0; done
+                mv -T "$tmp_link" "$old_dir" || return 1
+                prev_dir=$old_dir
+                touch "$prev_dir"
+            fi
+        }
+        cleanup_large() {
+            save_exchanged_dir || return 1
+            rm -rf "$stage"
+            if [ ! "$derived" -ef "$version" ]; then rm -rf "$version"; fi
+        }
+        trap cleanup_large EXIT
+        trap 'exit 1' HUP INT TERM
+        (cd "$source_dir" && sha256sum ./*) > "$stage/.claw-source.sha256"
+        python3 "$tools/derive_large_caption_model.py" "$source_dir" "$stage/model"
+        mv "$stage/.claw-source.sha256" "$stage/model/"
+        (cd "$stage/model" && sha256sum ./*.xml ./*.bin ./*.json > .claw-ready.sha256)
+        derived_ready "$stage/model" || { echo 'Incomplete derived Whisper model.' >&2; exit 1; }
+        mv -T "$stage/model" "$version"
+        ln -s "$rel_stage" "$tmp_link"
+        if [ ! -L "$derived" ] && [ -d "$derived" ]; then
+            python3 - "$tmp_link" "$derived" <<'PY'
+import ctypes, os, sys
+
+libc = ctypes.CDLL(None, use_errno=True)
+args = (-100, os.fsencode(sys.argv[1]), -100, os.fsencode(sys.argv[2]), 2)  # AT_FDCWD, RENAME_EXCHANGE
+if hasattr(libc, "renameat2"):
+    rc = libc.renameat2(*args)
+else:
+    nr = {"x86_64": 316, "aarch64": 276}.get(os.uname().machine)
+    if not sys.platform.startswith("linux") or nr is None:
+        sys.exit("renameat2 unavailable")
+    rc = libc.syscall(nr, *args)
+if rc != 0:
+    err = ctypes.get_errno()
+    raise OSError(err, os.strerror(err))
+PY
+            save_exchanged_dir
+        else
+            if [ -L "$derived" ] && [ -d "$derived" ]; then
+                prev_dir=$(realpath "$derived")
+            fi
+            mv -Tf "$tmp_link" "$derived"
+            if [ -n "$prev_dir" ] && [ "${prev_dir%/*}" -ef "$dest" ]; then
+                case ${prev_dir##*/} in .large-v3-version.*) touch -c "$prev_dir" ;; esac
+            fi
+        fi
+    fi
+    cutoff=$(($(date +%s) - 300))
+    for orphan in "$dest"/.large-v3-version.* "$dest"/.large-v3-link.* "$dest"/.large-v3-stage.* \
+                  "$dest"/.large-v3-retired.* "$dest"/.large-v3.??????; do
+        [ -d "$orphan" ] || [ -L "$orphan" ] || continue
+        name=${orphan##*/}
+        case $name in
+            .large-v3-version.*)
+                case ${name#.large-v3-version.} in ''|*[!0-9]*) continue ;; esac ;;
+            .large-v3.??????)
+                [ -d "$orphan/link" ] && [ ! -L "$orphan/link" ] || continue ;;
+            *)
+                case ${name#*.large-v3-*.} in ''|*[!a-zA-Z0-9]*) continue ;; esac ;;
+        esac
+        case $name in .large-v3-link.*) ;; *) [ ! -L "$orphan" ] || continue ;; esac
+        [ "$(stat -c %u "$orphan")" = "$(id -u)" ] || continue
+        [ "$derived" -ef "$orphan" ] && continue
+        [ "$prev_dir" -ef "$orphan" ] && continue
+        [ "$derived" -ef "$orphan/link" ] && continue
+        [ "$prev_dir" -ef "$orphan/link" ] && continue
+        [ "$(stat -c %Y "$orphan")" -lt "$cutoff" ] || continue
+        speech_running && break
+        dir_in_use "$orphan" || rm -rf "$orphan"
+    done
+    echo 'Validate Large on the target NPU before enabling it.'
+fi
+echo "Speech assets ready in $dest"
+if [ "$dest" != "$bundle" ]; then
+    echo "Make these assets visible at $bundle in the app runtime before use."
+fi

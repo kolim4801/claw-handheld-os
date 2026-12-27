@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+case " $(cat /proc/cmdline) " in
+    *" claw.silent=1 "*)
+        if mkdir -p /var/log 2>/dev/null; then
+            { exec /etc/init.d/rcS; } >> /var/log/claw-boot.log 2>&1 || :
+        fi
+        ;;
+esac
+exec /etc/init.d/rcS
