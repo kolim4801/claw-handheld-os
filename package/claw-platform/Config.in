@@ -1,0 +1,6 @@
+config BR2_PACKAGE_CLAW_PLATFORM
+	bool "Claw kernel, firmware and audio profiles"
+	depends on BR2_x86_64
+	help
+	  Use a staged snapshot of the verified kernel and device-specific
+	  firmware. Create the input on the Claw with stage-claw-platform.sh.

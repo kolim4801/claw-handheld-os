@@ -1,0 +1,112 @@
+#!/bin/busybox sh
+set -eu
+export PATH=/bin
+
+fail_boot() {
+    printf 'Claw image boot stopped. Returning to the default boot.\n' >&2
+    if [ "${persist:-0}" = 1 ]; then
+        for mountpoint in dev proc sys; do
+            mount --move "/newroot/$mountpoint" "/$mountpoint" 2>/dev/null || :
+        done
+        umount /newroot/home/claw 2>/dev/null || :
+        umount /newroot/.claw-file-boot/carrier 2>/dev/null || :
+        umount /newroot/.claw-file-boot 2>/dev/null || :
+        umount /newroot 2>/dev/null || :
+        umount /state/carrier 2>/dev/null || :
+        sync
+    fi
+    sleep 3
+    reboot -f
+}
+trap fail_boot EXIT
+
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+carrier_uuid= image= offset= size= rootdir= memory=2G silent=0 persist=0
+for parameter in $(cat /proc/cmdline); do
+    case "$parameter" in
+        claw.carrier=*) carrier_uuid=${parameter#*=} ;;
+        claw.image=*) image=${parameter#*=} ;;
+        claw.offset=*) offset=${parameter#*=} ;;
+        claw.size=*) size=${parameter#*=} ;;
+        claw.overlay-size=*) memory=${parameter#*=} ;;
+        claw.silent=1) silent=1 ;;
+        claw.rootdir=*) persist=1; rootdir=${parameter#*=} ;;
+    esac
+done
+
+if [ "$silent" = 1 ]; then
+    exec </dev/null >/dev/null 2>&1
+else
+    exec </dev/console >/dev/console 2>&1
+fi
+
+test -n "$carrier_uuid"
+if [ "$persist" = 1 ]; then
+    case "$rootdir" in /*) ;; *) exit 1 ;; esac
+else
+    case "$image" in /*) ;; *) exit 1 ;; esac
+    for number in "$offset" "$size"; do
+        case "$number" in ''|0*|*[!0-9]*) exit 1 ;; esac
+    done
+fi
+
+carrier=
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    if carrier=$(findfs "UUID=$carrier_uuid" 2>/dev/null) && [ -b "$carrier" ]; then
+        break
+    fi
+    sleep 1
+done
+if [ ! -b "$carrier" ]; then
+    printf 'Claw image carrier was not found.\n' >&2
+    exit 1
+fi
+
+mount -t tmpfs -o "mode=0700,size=$memory" tmpfs /state
+mkdir /state/carrier
+if [ "$persist" = 1 ]; then
+    mount -t ext4 -o rw "$carrier" /state/carrier
+    directory=$(realpath "/state/carrier$rootdir")
+    case "$directory" in /state/carrier/*) ;; *) exit 1 ;; esac
+    test -x "$directory/sbin/init"
+    home=/state/carrier/home/claw
+    test -d "$home"
+    test "$(realpath "$home")" = "$home"
+    test "$(stat -c '%u:%g' "$home")" = '1000:1000'
+    mount --bind "$directory" /newroot
+    test "$(realpath /newroot/home)" = /newroot/home
+    mkdir -p /newroot/home/claw
+    test "$(realpath /newroot/home/claw)" = /newroot/home/claw
+    mount --bind "$home" /newroot/home/claw
+    printf 'Claw image boot mounted persistent root and existing home.\n'
+else
+    insmod /lib/loop.ko
+    insmod /lib/overlay.ko
+    blockdev --setro "$carrier"
+    mount -t ext4 -o ro,noload,nodev,nosuid,noexec "$carrier" /state/carrier
+    backing=$(realpath "/state/carrier$image")
+    case "$backing" in /state/carrier/*) ;; *) exit 1 ;; esac
+    test -f "$backing"
+    test "$(stat -c %s "$backing")" -ge "$((offset + size))"
+    loop=$(losetup -f)
+    losetup -r -P "$loop" "$backing"
+    partition=${loop}p2
+    geometry=/sys/class/block/${partition##*/}
+    test -b "$partition"
+    test "$(( $(cat "$geometry/start") * 512 ))" -eq "$offset"
+    test "$(( $(cat "$geometry/size") * 512 ))" -eq "$size"
+    test "$(blockdev --getro "$partition")" -eq 1
+    mkdir /state/image /state/upper /state/work
+    mount -t ext4 -o ro,noload "$partition" /state/image
+    mount -t overlay -o lowerdir=/state/image,upperdir=/state/upper,workdir=/state/work overlay /newroot
+    printf 'Claw image boot mounted a volatile root overlay.\n'
+fi
+
+mkdir -p /newroot/.claw-file-boot /newroot/dev /newroot/proc /newroot/sys
+mount --move /state /newroot/.claw-file-boot
+mount --move /dev /newroot/dev
+mount --move /proc /newroot/proc
+mount --move /sys /newroot/sys
+exec switch_root /newroot /sbin/init

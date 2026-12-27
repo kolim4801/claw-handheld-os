@@ -1,0 +1,8 @@
+config BR2_PACKAGE_CLAW_SERVICES
+	bool "Claw launcher helpers"
+	depends on BR2_x86_64 && BR2_PACKAGE_WAYLAND
+	select BR2_PACKAGE_CAIRO
+	select BR2_PACKAGE_LIBXKBCOMMON
+	help
+	  Build the existing launcher helpers for controls, audio, screen
+	  selection, screencast and game sessions.

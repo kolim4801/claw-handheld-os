@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+[ "${1-}" = start ] || exit 0
+key=/etc/ssh/ssh_host_ed25519_key
+if [ ! -s "$key" ]; then
+    umask 077
+    /usr/bin/ssh-keygen -q -t ed25519 -N '' -f "$key"
+fi
+printf 'CLAW_VM_HOSTKEY %s\n' "$(cut -d ' ' -f 1,2 "$key.pub")"

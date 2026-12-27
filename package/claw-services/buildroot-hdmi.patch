@@ -1,0 +1,77 @@
+--- a/services/claw-display-output.c
++++ b/services/claw-display-output.c
+@@ -72,7 +72,7 @@
+     const char *saved_audio;       /* sink used before a Miracast cast */
+     const char *audio_mode;        /* Miracast audio active marker */
+     const char *validated_mode;    /* adapter validated for 1920x1080@60 custom mode */
+-    const char *hdmi_edid_helper;  /* claw-hdmi-edid (run through sudo -n) */
++    const char *hdmi_edid_helper;  /* scoped privileged claw-hdmi-edid */
+     const char *hdmi_edid_marker;  /* EDID override active marker */
+     const char *hdmi_eld;          /* HDMI ELD of the projector */
+     const char *saved_hdmi;        /* sink used before wired HDMI */
+@@ -1384,7 +1384,7 @@
+             chosen = &g_outputs.heads[i];
+     if (!chosen)
+         return fail(ERR_RUNTIME, "No wired display is connected");
+-    const char *edid[] = {"sudo", "-n", P.hdmi_edid_helper, "apply", NULL};
++    const char *edid[] = {P.hdmi_edid_helper, "apply", NULL};
+     if (action(edid, 5, RUN_INHERIT) < 0)
+         return -1;
+     const char *flag;
+@@ -1423,7 +1423,7 @@
+     argv[n] = NULL;
+     if (action(argv, 8, RUN_INHERIT) < 0 || restore_wired_audio() < 0)
+         return -1;
+-    const char *edid[] = {"sudo", "-n", P.hdmi_edid_helper, "clear", NULL};
++    const char *edid[] = {P.hdmi_edid_helper, "clear", NULL};
+     if (action(edid, 5, RUN_INHERIT) < 0)
+         return -1;
+     ensure_eden_fullscreen();
+--- a/services/claw-hdmi-edid.c
++++ b/services/claw-hdmi-edid.c
+@@ -6,8 +6,8 @@
+  *   claw-hdmi-edid apply   prints already | native | applied
+  *   claw-hdmi-edid clear   prints inactive | cleared
+  *
+- * Runs as root through `sudo -n`.  All paths are fixed at compile time; the
+- * only environment input is CLAW_DRY_RUN=1, which prints every write instead
++ * Runs with effective root privileges as a narrowly scoped executable. The
++ * paths are fixed; CLAW_DRY_RUN=1 prints every write instead
+  * of performing it (reads still happen).
+  *
+  * Build: gcc -O2 -std=c17 -D_GNU_SOURCE -Wall -Wextra -Werror \
+@@ -133,7 +133,7 @@
+         printf("dry-run: write %zu bytes to %s\n", len, path);
+         return 0;
+     }
+-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
++    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0666);
+     if (fd < 0)
+         return fail_os(errno, path);
+     size_t off = 0;
+@@ -160,9 +160,9 @@
+         printf("dry-run: touch %s\n", path);
+         return 0;
+     }
+-    if (utimensat(AT_FDCWD, path, NULL, 0) == 0)
+-        return 0;
+-    int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
++    if (utimensat(AT_FDCWD, path, NULL, AT_SYMLINK_NOFOLLOW) == 0)
++        return 0;
++    int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0666);
+     if (fd < 0)
+         return fail_os(errno, path);
+     close(fd);
+@@ -283,6 +283,12 @@
+ #ifndef CLAW_TEST
+ int main(int argc, char **argv)
+ {
++    uid_t caller = getuid();
++    if (geteuid() != 0 || (caller != 0 && caller != 1000)) {
++        fputs("HDMI EDID requires the Claw user's privileged helper\n", stderr);
++        return 1;
++    }
++    umask(0022);
+     return claw_main(argc, argv);
+ }
+ #endif

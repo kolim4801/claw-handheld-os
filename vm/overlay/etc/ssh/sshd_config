@@ -1,0 +1,11 @@
+# QEMU VM smoke-test overlay only (configs/claw_vm_defconfig); SSH is exposed
+# through QEMU user-mode SLIRP loopback forwarding only. Never included in MSI
+# Claw hardware images, which strip sshd entirely.
+HostKey /etc/ssh/ssh_host_ed25519_key
+PermitRootLogin prohibit-password
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+X11Forwarding no
+AllowTcpForwarding no
+AllowAgentForwarding no

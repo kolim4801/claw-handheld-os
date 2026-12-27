@@ -1,0 +1,4 @@
+config BR2_PACKAGE_LIBSFDO
+	bool "libsfdo"
+	help
+	  Libraries for freedesktop.org desktop files, icons and base directories.

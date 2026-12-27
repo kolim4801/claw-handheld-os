@@ -1,0 +1,7 @@
+menu "MSI Claw packages"
+source "$BR2_EXTERNAL_CLAW_PATH/package/libsfdo/Config.in"
+source "$BR2_EXTERNAL_CLAW_PATH/package/claw-labwc/Config.in"
+source "$BR2_EXTERNAL_CLAW_PATH/package/claw-launcher/Config.in"
+source "$BR2_EXTERNAL_CLAW_PATH/package/claw-services/Config.in"
+source "$BR2_EXTERNAL_CLAW_PATH/package/claw-platform/Config.in"
+endmenu
