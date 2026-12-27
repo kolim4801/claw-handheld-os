@@ -5,20 +5,40 @@ if [ "$#" -ne 3 ] && ! { [ "$#" -eq 4 ] && [ "$4" = --usb-root ]; }; then
     echo "Usage: [CLAW_MICROCODE=path] $0 kernel-source stock-config build-directory [--usb-root]" >&2
     exit 2
 fi
+for tool in realpath dirname mkdir make gcc ld as ar nm objcopy objdump strip \
+    bash bc bison flex perl python3 awk sed grep install rm cat find xargs zstd depmod sha256sum mv; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "Missing build tool: $tool" >&2
+        exit 2
+    fi
+done
+if [ ! -d "$1" ] || [ ! -f "$1/Makefile" ] || [ ! -r "$1/Makefile" ]; then
+    echo "Invalid kernel source directory: $1" >&2
+    exit 2
+fi
 source=$(CDPATH='' cd -- "$1" && pwd)
-stock=$(realpath "$2")
-microcode=${CLAW_MICROCODE:-$(dirname "$stock")/intel-early-microcode.cpio}
-if [ -n "${CLAW_MICROCODE:-}" ] && [ ! -f "$microcode" ]; then
+for script in "$source/scripts/config" "$source/scripts/diffconfig"; do
+    if [ ! -f "$script" ] || [ ! -x "$script" ]; then
+        echo "Missing or non-executable kernel helper: $script" >&2
+        exit 2
+    fi
+done
+if [ ! -f "$2" ] || [ ! -r "$2" ] || [ ! -s "$2" ]; then
+    echo "Missing, empty or unreadable stock config: $2" >&2
+    exit 2
+fi
+stock=$(realpath -- "$2")
+microcode="${CLAW_MICROCODE:-$(dirname -- "$stock")/intel-early-microcode.cpio}"
+if [ -n "${CLAW_MICROCODE:-}" ] && { [ ! -f "$microcode" ] || [ ! -r "$microcode" ]; }; then
     echo "Missing Intel microcode archive: $microcode" >&2
     exit 2
 fi
-mkdir -p "$3"
+mkdir -p -- "$3"
 output=$(CDPATH='' cd -- "$3" && pwd)
-artifacts=$output/artifacts
-config_diff=$output/config.diff
+artifacts="$output/artifacts"
+config_diff="$output/config.diff"
 version=-claw-efi
-root_features='BLK_DEV_NVME NVME_CORE EXT4_FS JBD2 EFI_STUB EFI_PARTITION MICROCODE'
-jobs=${CLAW_KERNEL_JOBS:-3}
+jobs="${CLAW_KERNEL_JOBS:-3}"
 case "$jobs" in
     ''|*[!0-9]*|0) echo "CLAW_KERNEL_JOBS must be a positive integer" >&2; exit 2 ;;
 esac
@@ -31,10 +51,9 @@ kernel_make() {
 
 install -m 0644 "$stock" "$output/.config"
 if [ "${4:-}" = --usb-root ]; then
-    artifacts=$output/artifacts-usb
-    config_diff=$artifacts/config.diff
+    artifacts="$output/artifacts-usb"
+    config_diff="$artifacts/config.diff"
     version=-claw-efi-usb
-    root_features="$root_features USB USB_XHCI_HCD USB_XHCI_PCI USB_STORAGE USB_UAS SCSI BLK_DEV_SD"
     "$source/scripts/config" --file "$output/.config" \
         --enable USB --enable USB_XHCI_HCD --enable USB_XHCI_PCI \
         --enable USB_STORAGE --enable USB_UAS --enable SCSI --enable BLK_DEV_SD
@@ -43,9 +62,15 @@ fi
     --enable BLK_DEV_NVME --enable EXT4_FS --enable EFI_STUB \
     --set-str LOCALVERSION "$version" --disable LOCALVERSION_AUTO
 kernel_make olddefconfig
-for feature in $root_features; do
-    grep -Fx "CONFIG_$feature=y" "$output/.config"
-done
+check_features() {
+    for feature do
+        grep -Fx "CONFIG_${feature}=y" "$output/.config"
+    done
+}
+check_features BLK_DEV_NVME NVME_CORE EXT4_FS JBD2 EFI_STUB EFI_PARTITION MICROCODE
+if [ "${4:-}" = --usb-root ]; then
+    check_features USB USB_XHCI_HCD USB_XHCI_PCI USB_STORAGE USB_UAS SCSI BLK_DEV_SD
+fi
 mkdir -p "$artifacts"
 rm -f -- "$artifacts/SHA256SUMS"
 "$source/scripts/diffconfig" "$stock" "$output/.config" > "$config_diff"
@@ -60,15 +85,15 @@ fi
 rm -rf -- "$artifacts/lib/modules"
 kernel_make INSTALL_MOD_PATH="$artifacts" INSTALL_MOD_STRIP=1 modules_install
 release=$(cat "$output/include/config/kernel.release")
-modules=$artifacts/lib/modules/$release
+modules="$artifacts/lib/modules/$release"
 find "$modules" -type f -name '*.ko' -print0 | xargs -0r -n16 -P "$jobs" zstd -q -T1 -3 --rm
 depmod -b "$artifacts" "$release"
 printf '%s\n' "$release" > "$artifacts/kernel.release"
 for link in build source; do
-    path=$modules/$link
+    path="$modules/$link"
     if [ -L "$path" ]; then rm -- "$path"; fi
 done
-archive=$artifacts/intel-early-microcode.cpio
+archive="$artifacts/intel-early-microcode.cpio"
 if [ -f "$microcode" ]; then
     [ "$microcode" -ef "$archive" ] || install -m 0644 "$microcode" "$archive"
 else

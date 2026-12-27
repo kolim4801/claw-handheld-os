@@ -1,6 +1,8 @@
 # QEMU VM smoke-test overlay only (configs/claw_vm_defconfig); SSH is exposed
 # through QEMU user-mode SLIRP loopback forwarding only. Never included in MSI
 # Claw hardware images, which strip sshd entirely.
+# S40network assigns the static eth0 address before S50sshd starts.
+ListenAddress 10.0.2.15
 HostKey /etc/ssh/ssh_host_ed25519_key
 PermitRootLogin prohibit-password
 PasswordAuthentication no
@@ -9,3 +11,6 @@ PermitEmptyPasswords no
 X11Forwarding no
 AllowTcpForwarding no
 AllowAgentForwarding no
+GatewayPorts no
+PermitTunnel no
+DisableForwarding yes
