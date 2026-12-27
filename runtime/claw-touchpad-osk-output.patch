@@ -1,0 +1,46 @@
+--- usr/local/bin/claw-touchpad
++++ usr/local/bin/claw-touchpad
+@@ -554,6 +554,8 @@
+ 
+ def ensure_osk():
+     global osk_proc
++    if not edp_enabled():
++        return
+     if osk_proc is not None and osk_proc.poll() is None:
+         return
+     if not os.path.exists(OSK_BIN):
+@@ -1058,7 +1060,9 @@
+         # Keyboard and antimicrox: respawn on exit (pidfd event), with a one-shot 5 s backoff deadline.
+         if not app_on:
+             return
+-        if osk_proc is None or osk_proc.poll() is not None:
++        if not edp_enabled():
++            respawn_at["osk"] = 0.0
++        elif osk_proc is None or osk_proc.poll() is not None:
+             if now - osk_last >= 5.0:
+                 ensure_osk()
+                 respawn_at["osk"] = 0.0
+@@ -1098,7 +1102,6 @@
+         wl_flags["edp_removed"] = False
+         if ff and not app_on:
+             t_open = time.time()
+-            suppress_main_keyboard(True)
+             if panel_on_fast(wl) == 3 or node_replaced():
+                 log("touch driver rebound; reopening the device in-process")
+                 if not reopen_device("driver rebound", retries=60) and not wait_for_touchscreen():
+@@ -1127,6 +1130,15 @@
+             return
+         if not app_on:
+             return
++        internal_keyboard = edp_enabled()
++        if os.path.exists(MAIN_KBD_FLAG) != internal_keyboard:
++            suppress_main_keyboard(internal_keyboard)
++            if internal_keyboard:
++                check_kids(time.time())
++        if not internal_keyboard and osk_proc is not None:
++            stop_osk()
++            track(kid_pidfd["osk"], None)
++            respawn_at["osk"] = 0.0
+         if need_controller_pointer != controller_pointer:
+             controller_pointer = need_controller_pointer
+             if need_controller_pointer:
