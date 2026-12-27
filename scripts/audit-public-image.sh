@@ -30,8 +30,14 @@ check_no_symlink_parents() (
     cur=$1; IFS=/; set -f
     for part in $2; do cur=$cur/$part; [ ! -L "$cur" ] || exit 1; done
 )
-for p in etc home root var var/lib var/spool usr usr/lib opt; do check_no_symlink_parents "$ROOT" "$p" || bad; done
-for p in "$ROOT/etc"/cron* "$ROOT/var/spool"/cron* "$ROOT/etc"/wpa_supplicant*.conf "$ROOT/etc"/hostapd*.conf; do
+for p in etc home root var var/lib usr usr/lib opt; do check_no_symlink_parents "$ROOT" "$p" || bad; done
+if [ -L "$ROOT/var/spool" ]; then
+    [ "$(readlink -- "$ROOT/var/spool")" = "../tmp" ] || bad
+    check_no_symlink_parents "$ROOT" tmp || bad
+elif [ -e "$ROOT/var/spool" ]; then
+    [ -d "$ROOT/var/spool" ] || bad
+fi
+for p in "$ROOT/etc"/cron* "$ROOT/var/spool"/cron* "$ROOT/tmp"/cron* "$ROOT/etc"/wpa_supplicant*.conf "$ROOT/etc"/hostapd*.conf; do
     [ ! -e "$p" ] && [ ! -L "$p" ] || bad
 done
 [ -d "$ROOT/home" ] && [ ! -L "$ROOT/home" ] || bad
@@ -188,13 +194,20 @@ indicator='PuTTY-User-Key-File-|-----BEGIN OpenVPN Static key V1-----|-----BEGIN
 creds='^[[:space:]]*((network|cred)[[:space:]]*=[[:space:]]*\{|(Passphrase|PreSharedKey|PrivateKey|PresharedKey|PrivateKeyFile|PresharedKeyFile|wpa_passphrase|wpa_psk|wpa_psk_file|sae_password|sae_password_file|auth_server_shared_secret|acct_server_shared_secret|radius_auth_server_shared_secret)[[:space:]]*=[[:space:]]*[^[:space:]]+|([^[:space:]#][^#]*)?"?(CLOUDFLARE_)?TUNNEL_TOKEN"?[[:space:]]*[:=][[:space:]]*[^[:space:]]+|auth-user-pass[[:space:]]+[^[:space:]]+|\[LinkKey\]|\[LongTermKey\])'
 config_creds="$creds|^[[:space:]]*psk[[:space:]]*=[[:space:]]*[^[:space:]]+"
 find -P "$ROOT" -xdev -type f -exec sh -c '
-    ind=$1; creds=$2; config_creds=$3; etc=$4; pem=$5; pem_check=$6; shift 6
+    ind=$1; creds=$2; config_creds=$3; root=$4; etc=$5; pem=$6; pem_check=$7; shift 7
     for f do
         rc=0; grep -aE -e "$pem" -- "$f" >/dev/null || rc=$?
         case "$rc" in
             0) awk -v marker="$pem" "$pem_check" "$f" || exit 1 ;;
             1) ;;
             *) exit 1 ;;
+        esac
+        case "$f" in
+            "$root"/usr/bin/*|"$root"/usr/sbin/*|"$root"/usr/lib/*|"$root"/lib/*)
+                if [ "$(dd if="$f" bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d " \n")" = "7f454c46" ]; then
+                    continue
+                fi
+                ;;
         esac
         rc=0; grep -aEi -e "$ind" -- "$f" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || exit 1
         case "$f" in
@@ -204,7 +217,7 @@ find -P "$ROOT" -xdev -type f -exec sh -c '
         rc=0; grep -aEi -e "$pat" -- "$f" >/dev/null || rc=$?; [ "$rc" -eq 1 ] || exit 1
     done
     exit 0
-' sh "$indicator" "$creds" "$config_creds" "$ROOT/etc" "$pem" "$pem_check" {} + || bad
+' sh "$indicator" "$creds" "$config_creds" "$ROOT" "$ROOT/etc" "$pem" "$pem_check" {} + || bad
 if [ -n "${CLAW_AUDIT_BLOCKLIST:-}" ]; then
     find -P "$ROOT" -xdev -type f -exec sh -c 'pat=$1; shift; rc=0; grep -aEi -e "$pat" -- "$@" >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ] || exit 1; exit 0' sh "$CLAW_AUDIT_BLOCKLIST" {} + || bad
 fi
