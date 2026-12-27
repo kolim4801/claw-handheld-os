@@ -1,0 +1,2 @@
+# The left face key of the MSI Claw 8 AI+ emits AT keyboard scancode b9.
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="AT Translated Set 2 keyboard", ENV{KEYBOARD_KEY_b9}="f16", RUN{builtin}+="keyboard"

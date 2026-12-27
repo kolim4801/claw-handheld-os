@@ -1,0 +1,87 @@
+<labwc_config>
+  <theme>
+    <font name="Noto Sans" size="16" />
+    <cornerRadius>8</cornerRadius>
+  </theme>
+  <keyboard>
+    <default />
+    <keybind key="W-Return">
+      <action name="Execute" command="foot" />
+    </keybind>
+    <keybind key="W-v">
+      <action name="Execute" command="/home/claw/.local/bin/claw-keyboard toggle" />
+    </keybind>
+    <keybind key="W-F4">
+      <action name="None" />
+    </keybind>
+    <keybind key="W-g" overrideInhibition="yes">
+      <action name="Execute" command="/home/claw/.local/bin/claw-keyboard toggle" />
+    </keybind>
+    <keybind key="A-W-h">
+      <action name="HideCursor" />
+    </keybind>
+    <keybind key="F23" overrideInhibition="yes">
+      <action name="If">
+        <query identifier="claw-browser" />
+        <then><action name="Execute" command="/opt/claw-sdl-launcher/integration/speech/captions/claw-firefox-captions-toggle" /></then>
+      </action>
+    </keybind>
+    <keybind key="F22" overrideInhibition="yes">
+      <action name="Execute" command="/home/claw/.local/bin/claw-dictation toggle" />
+    </keybind>
+    <!-- Volume keys drive the PipeWire sink (labwc's defaults only move the ALSA Master
+         control, which stays off while PipeWire mutes the route). Up unmutes; 100 % cap. -->
+    <keybind key="XF86AudioRaiseVolume" overrideInhibition="yes">
+      <action name="Execute" command="sh -c 'wpctl set-mute @DEFAULT_AUDIO_SINK@ 0; wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+'" />
+    </keybind>
+    <keybind key="XF86AudioLowerVolume" overrideInhibition="yes">
+      <action name="Execute" command="wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-" />
+    </keybind>
+    <keybind key="XF86AudioMute" overrideInhibition="yes">
+      <action name="Execute" command="wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle" />
+    </keybind>
+  </keyboard>
+  <mouse>
+    <default />
+    <!-- Never open labwc's default root-menu (Terminal/Reconfigure/Exit) on desktop clicks. -->
+    <context name="Root">
+      <mousebind button="Left" action="Press">
+        <action name="None" />
+      </mousebind>
+      <mousebind button="Right" action="Press">
+        <action name="None" />
+      </mousebind>
+      <mousebind button="Middle" action="Press">
+        <action name="None" />
+      </mousebind>
+    </context>
+  </mouse>
+  <libinput>
+    <device category="  Xbox360 Controller for Windows Mouse">
+      <sendEventsMode>no</sendEventsMode>
+    </device>
+    <!-- claw-touchpad applies its own macOS-like acceleration; keep libinput flat. -->
+    <device category="claw-touchpad">
+      <accelProfile>flat</accelProfile>
+      <pointerSpeed>0</pointerSpeed>
+    </device>
+  </libinput>
+  <!-- Raw touch and claw-osk-touch map to the built-in 8-inch touchscreen (eDP-1).
+       When an external HDMI display or projector is active, claw-touchpad grabs
+       touchscreen input and drives a virtual pointer on the active output. -->
+  <touch deviceName="NVTK0603:00 0603:F200" mapToOutput="eDP-1" />
+  <touch deviceName="claw-osk-touch" mapToOutput="eDP-1" />
+  <windowRules>
+    <!-- The launcher browser starts below the launcher; browser.sh raises it once
+         Browser Home is drawn, so its unstyled first frames never show. -->
+    <windowRule identifier="claw-browser" type="normal" ignoreFocusRequest="yes">
+      <action name="Lower" />
+    </windowRule>
+    <windowRule identifier="claw-agy" type="normal" ignoreFocusRequest="yes">
+      <action name="Lower" />
+    </windowRule>
+    <windowRule identifier="org.gnome.NetworkDisplays" ignoreFocusRequest="yes" skipWindowSwitcher="yes">
+      <action name="Lower" />
+    </windowRule>
+  </windowRules>
+</labwc_config>

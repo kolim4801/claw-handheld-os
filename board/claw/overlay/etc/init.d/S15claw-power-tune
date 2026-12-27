@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+case "${1:-}" in
+    start|restart|reload)
+        printf 'Tuning Claw power & NVMe: '
+        mount -o remount,noatime,commit=60 / >/dev/null 2>&1 || :
+        if /usr/local/bin/claw-power-mode boot; then
+            echo OK
+        else
+            echo FAIL
+            exit 1
+        fi
+        ;;
+    stop)
+        /usr/local/bin/claw-power-mode idle >/dev/null 2>&1 || :
+        ;;
+    status)
+        /usr/local/bin/claw-power-mode status
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|reload|status}"
+        exit 1
+        ;;
+esac

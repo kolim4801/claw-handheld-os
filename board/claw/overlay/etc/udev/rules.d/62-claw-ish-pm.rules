@@ -1,0 +1,2 @@
+# Let the driverless Intel ISH (8086:a845) runtime-suspend to D3hot.
+ACTION=="add", SUBSYSTEM=="pci", ATTR{vendor}=="0x8086", ATTR{device}=="0xa845", ATTR{power/control}="auto"

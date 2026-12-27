@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+    start)
+        lock=/run/claw-gameplay-update.lock
+        [ ! -L "$lock" ] || exit 1
+        if [ ! -e "$lock" ]; then
+            umask 077
+            set -C
+            : > "$lock"
+        fi
+        [ -f "$lock" ] || exit 1
+        chown 0:1000 "$lock"
+        chmod 0660 "$lock"
+        ;;
+    stop) ;;
+    *) exit 2 ;;
+esac

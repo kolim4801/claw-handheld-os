@@ -1,0 +1,171 @@
+#!/bin/sh
+set -eu
+
+cg=/sys/fs/cgroup/claw-session
+log=/run/claw-session.log
+session=/usr/libexec/claw-session
+socket=/run/user/1000/wayland-0
+
+ensure_cgroup() {
+    if ! awk '$2 == "/sys/fs/cgroup" { type=$3 } END { exit (type != "cgroup2") }' /proc/mounts; then
+        mkdir -p /sys/fs/cgroup &&
+            mount -t cgroup2 -o nosuid,nodev,noexec none /sys/fs/cgroup || return 1
+    fi
+    mkdir -p "$cg" || return 1
+    for control in cgroup.procs cgroup.events cgroup.freeze cgroup.kill; do
+        [ -e "$cg/$control" ] || {
+            echo "claw-session: missing $cg/$control" >&2
+            return 1
+        }
+    done
+}
+
+cg_populated() {
+    awk '$1 == "populated" && $2 == "1" { found=1 } END { exit !found }' "$cg/cgroup.events"
+}
+
+wait_for_freeze() {
+    ticks=20
+    until awk '$1 == "frozen" && $2 == "1" { found=1 } END { exit !found }' "$cg/cgroup.events"; do
+        [ "$ticks" -gt 0 ] || return 1
+        sleep 0.1
+        ticks=$((ticks - 1))
+    done
+}
+
+wait_for_exit() {
+    ticks=$1
+    while cg_populated; do
+        [ "$ticks" -gt 0 ] || return 1
+        sleep 0.1
+        ticks=$((ticks - 1))
+    done
+}
+
+stop_session() {
+    cg_populated || return 0
+    if [ "$1" -gt 0 ] && printf '1\n' > "$cg/cgroup.freeze"; then
+        if wait_for_freeze; then
+            # Queue TERM while members are frozen, then let them handle it.
+            while read -r p; do
+                kill -TERM "$p" 2>/dev/null || :
+            done < "$cg/cgroup.procs"
+            printf '0\n' > "$cg/cgroup.freeze" && wait_for_exit "$1" && return 0
+        else
+            printf '0\n' > "$cg/cgroup.freeze" || :
+        fi
+    fi
+
+    cg_populated || return 0
+    printf '0\n' > "$cg/cgroup.freeze" 2>/dev/null || :
+    printf '1\n' > "$cg/cgroup.kill" || return 1
+    wait_for_exit 20
+}
+
+wayland_inode() {
+    awk -v path="$socket" '
+        $8 == path && $6 == "01" {
+            count++
+            if ($4 == "00010000") inode=$7
+        }
+        END { if (count == 1 && inode) print inode }
+    ' /proc/net/unix
+}
+
+wayland_listening() {
+    # An ambiguous path can still have a live listener.
+    awk -v path="$socket" '
+        $8 == path && $6 == "01" && $4 == "00010000" { found=1; exit }
+        END { exit !found }
+    ' /proc/net/unix
+}
+
+wayland_owned_by_cgroup() {
+    [ ! -L "$socket" ] && [ -S "$socket" ] || return 1
+    inode=$(wayland_inode) || return 1
+    [ -n "$inode" ] || return 1
+    while read -r p; do
+        has_socket=0
+        has_lock=0
+        for fd in /proc/"$p"/fd/*; do
+            target=$(readlink "$fd" 2>/dev/null) || continue
+            case "$target" in
+                "socket:[$inode]") has_socket=1 ;;
+                "$socket.lock") has_lock=1 ;;
+            esac
+            [ "$has_socket" = 1 ] && [ "$has_lock" = 1 ] && return 0
+        done
+    done < "$cg/cgroup.procs"
+    return 1
+}
+
+startup_failed() {
+    echo "claw-session: $*" >&2
+    tail -n 20 "$log" >&2 || :
+    exit 1
+}
+
+case "${1:-}" in
+    start|stop)
+        exec 9>/run/claw-session.lock
+        flock 9
+        ;;
+esac
+
+case "${1:-}" in
+    start)
+        /etc/init.d/S75claw-home-data check || exit 1
+        ensure_cgroup || exit 1
+        if cg_populated; then
+            wayland_owned_by_cgroup && exit 0
+            echo "claw-session: session exists but $socket is not ready" >&2
+            exit 1
+        fi
+        if wayland_listening; then
+            echo "claw-session: $socket already has a listener" >&2
+            exit 1
+        fi
+        [ -x "$session" ] || { echo "Cannot execute $session" >&2; exit 1; }
+        rm -f "$socket" "$socket.lock"
+        (umask 077; : > "$log")
+        chmod 0600 "$log"
+        setsid /bin/sh -c 'printf "%s\n" "$$" > "$1/cgroup.procs" && exec "$2"' \
+            _ "$cg" "$session" 9>&- </dev/null >"$log" 2>&1 &
+        launcher_pid=$!
+
+        attempts=0
+        while :; do
+            if cg_populated && wayland_owned_by_cgroup; then
+                exit 0
+            fi
+            if ! kill -0 "$launcher_pid" 2>/dev/null && ! cg_populated; then
+                startup_failed "Session exited before wayland-0 was ready"
+            fi
+            [ "$attempts" -lt 100 ] || break
+            sleep 0.1
+            attempts=$((attempts + 1))
+        done
+        stop_session 20 || :
+        startup_failed "Timed out waiting 10 seconds for wayland-0"
+        ;;
+    stop)
+        if [ -d "$cg" ] && cg_populated; then
+            stop_session 50 || {
+                echo "claw-session: could not safely stop session" >&2
+                exit 1
+            }
+        fi
+        if wayland_listening; then
+            echo "claw-session: $socket is still listening" >&2
+            exit 1
+        fi
+        rmdir "$cg" 2>/dev/null || :
+        ;;
+    restart)
+        "$0" stop
+        "$0" start
+        ;;
+    *)
+        exit 2
+        ;;
+esac

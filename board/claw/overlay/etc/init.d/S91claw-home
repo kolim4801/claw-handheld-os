@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+
+pidfile=/run/claw-home-keyd.pid
+services=/opt/claw-sdl-launcher/services/build
+
+case "${1:-}" in
+    start)
+        test -x /usr/bin/chpst
+        export CLAW_HOME_RESET="$services/claw-home-reset"
+        start-stop-daemon -S -b -m -p "$pidfile" -x "$services/claw-home-keyd"
+        ;;
+    stop)
+        start-stop-daemon -K -q -p "$pidfile" -x "$services/claw-home-keyd" || :
+        rm -f "$pidfile"
+        ;;
+    *) exit 2 ;;
+esac

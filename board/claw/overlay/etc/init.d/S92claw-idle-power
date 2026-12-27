@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+
+pidfile=/run/claw-idle-power.pid
+daemon=/opt/claw-sdl-launcher/services/build/claw-idle-power
+
+case "${1:-}" in
+    start)
+        [ -w /sys/class/backlight/intel_backlight/brightness ] || exit 0
+        start-stop-daemon -S -b -m -p "$pidfile" -x "$daemon"
+        ;;
+    stop)
+        start-stop-daemon -K -q -p "$pidfile" -x "$daemon" || :
+        rm -f "$pidfile"
+        ;;
+    *) exit 2 ;;
+esac

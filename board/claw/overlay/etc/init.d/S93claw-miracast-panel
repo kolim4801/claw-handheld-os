@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+pidfile=/run/claw-miracast-panel.pid
+daemon=/usr/local/bin/claw-miracast-panel
+
+case "${1:-}" in
+    start) start-stop-daemon -S -b -m -p "$pidfile" -x "$daemon" -- watch ;;
+    stop)
+        start-stop-daemon -K -q -p "$pidfile" -x "$daemon" || :
+        rm -f "$pidfile"
+        ;;
+    *) exit 2 ;;
+esac

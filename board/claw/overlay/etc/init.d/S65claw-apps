@@ -1,0 +1,61 @@
+#!/bin/sh
+set -eu
+
+case " $(cat /proc/cmdline) " in *" claw.rootdir="*) ;; *) exit 0;; esac
+source=/.claw-file-boot/carrier/var/lib/claw-system/apps
+target=/run/claw/apps
+devino=/run/claw-apps.devino
+
+mounted() {
+    awk -v m="$target" '$2 == m { top=$0 } END { exit !top }' /proc/mounts
+}
+
+matches_source() {
+    target_id=$(stat -c '%d:%i' "$target") || return 1
+    if source_id=$(stat -c '%d:%i' "$source") && [ "$source_id" = "$target_id" ]; then
+        return 0
+    fi
+    [ "$1" = stop ] && [ -s "$devino" ] && read -r saved < "$devino" &&
+        [ "$saved" = "$target_id" ]
+}
+
+unmount_apps() {
+    umount "$target" || exit 1
+    rm -f "$devino"
+}
+
+exec 9>/run/claw-apps.lock
+flock 9
+
+case "${1:-}" in
+    start)
+        mounted_here=0
+        if mounted; then
+            if ! matches_source start; then
+                echo "claw-apps: mount at $target does not match $source" >&2
+                exit 1
+            fi
+        else
+            test -x "$source/usr/bin/sh"
+            mkdir -p "$target"
+            mount -o bind "$source" "$target"
+            mounted_here=1
+            if ! stat -c '%d:%i' "$target" > "$devino"; then
+                unmount_apps
+                exit 1
+            fi
+        fi
+        if ! mount -o remount,bind,ro "$target"; then
+            if [ "$mounted_here" -eq 1 ]; then
+                unmount_apps
+            fi
+            exit 1
+        fi
+        ;;
+    stop)
+        if mounted && matches_source stop; then
+            unmount_apps
+        fi
+        ;;
+    *) exit 2 ;;
+esac

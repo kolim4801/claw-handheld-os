@@ -1,0 +1,6 @@
+# MSI Claw OS Power Optimization: PCI Runtime PM & USB Autosuspend
+ACTION=="add|bind", SUBSYSTEM=="pci", DRIVER=="nvme|iwlwifi|proc_thermal_pci|intel_vsec|intel_pmc_ssram_telemetry|intel-spi|i801_smbus|xhci_hcd", ATTR{power/control}="auto"
+ACTION=="add", SUBSYSTEM=="pci", ATTR{vendor}=="0x8086", KERNEL!="0000:00:00.0", DRIVER=="", ATTR{power/control}="auto"
+# USB: autosuspend unused Goodix fingerprint sensor; keep Xbox360 controller awake (zero wake lag)
+ACTION=="add", SUBSYSTEM=="usb", ATTR{product}=="*Goodix*", ATTR{power/control}="auto"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{product}=="*Xbox360*", ATTR{power/control}="on"

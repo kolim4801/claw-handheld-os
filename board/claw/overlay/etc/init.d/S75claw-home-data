@@ -1,0 +1,131 @@
+#!/bin/sh
+set -eu
+
+state=/var/lib/claw/home-overlay
+home=/home/claw
+marker=/run/claw-home-data.source-mounted
+
+fail() {
+    echo "claw-home-data: $*" >&2
+    exit 1
+}
+
+mounted() {
+    awk -v m="$1" '$2 == m { f=1; exit } END { exit !f }' /proc/mounts
+}
+
+clean_ext4() {
+    # Little-endian magic (0x38), state (0x3a) and incompat (0x60).
+    # Only the low byte of each flags field contains the bits we need.
+    dd if="$1" bs=1024 skip=1 count=1 2>/dev/null | od -An -v -tu1 | awk '
+        { for (i=1; i<=NF; i++) byte[n++]=$i }
+        END { exit !(n == 1024 && byte[56] == 83 && byte[57] == 239 &&
+                     byte[58] % 4 == 1 && byte[96] % 8 < 4) }
+    '
+}
+
+check_home() {
+    device=$(awk -v home="$home" -v src="$state/source" -v upper="$partdir/upper" '
+        $2 == home { type=$3; opts="," $4 "," }
+        $2 == src { dev=$1 }
+        END {
+            if (type != "overlay" || !index(opts, ",upperdir=" upper ",") ||
+                !index(opts, ",lowerdir=" home ":" src home ",") || !dev) exit 1
+            print dev
+        }
+    ' /proc/mounts) &&
+        [ -b "$source" ] && [ -b "$device" ] &&
+        expected=$(readlink -f "$source") && actual=$(readlink -f "$device") &&
+        [ "$expected" = "$actual" ] ||
+        fail "$home is not the expected overlay for PARTUUID=$part"
+    trap - EXIT
+    exit 0
+}
+
+exec 9>/run/claw-home-data.lock
+flock 9
+
+case "${1:-}" in
+    start|check) ;;
+    stop)
+        overlay_unmounted=0
+        # Leave independently mounted homes alone.
+        if mounted "$home" && awk -v m="$home" -v state="$state" '
+            $2 == m { top_type=$3; top_options=$4 }
+            END { exit !(top_type == "overlay" && index("," top_options ",", ",upperdir=" state "/parts/")) }
+        ' /proc/mounts; then
+            umount "$home" || fail "Cannot unmount $home"
+            overlay_unmounted=1
+        fi
+        if [ -f "$marker" ] || [ "$overlay_unmounted" -eq 1 ]; then
+            if mounted "$state/source"; then
+                umount "$state/source" || fail "Cannot unmount $state/source"
+            fi
+            rm -f "$marker"
+        fi
+        exit 0
+        ;;
+    *) exit 2 ;;
+esac
+
+unset part
+cmdline=$(cat /proc/cmdline) || fail "Cannot read /proc/cmdline"
+set -f
+for option in $cmdline; do
+    case "$option" in claw.home=PARTUUID=*) part=${option#claw.home=PARTUUID=} ;; esac
+done
+[ "${part+x}" ] || exit 0
+printf '%s\n' "$part" | grep -Eiq '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' ||
+    fail "Invalid home PARTUUID: $part"
+part=$(printf '%s\n' "$part" | tr 'A-F' 'a-f')
+
+source=/dev/disk/by-partuuid/$part
+partdir=$state/parts/$part
+if [ "$1" = check ] || mounted "$home"; then
+    check_home
+fi
+[ -d "$home" ] && [ ! -L "$home" ] || fail "Expected an existing directory at $home"
+mounted "$state/source" && fail "$state/source is already mounted without the home overlay"
+for dir in "$state" "$state/parts" "$partdir" "$partdir/work"; do
+    [ ! -L "$dir" ] || fail "Refusing symlink at $dir"
+    mkdir -p -m 0700 "$dir" && chown 0:0 "$dir" && chmod 0700 "$dir" ||
+        fail "Cannot secure $dir"
+done
+mkdir -p "$state/source" ||
+    fail "Cannot create mount directories for $home"
+[ ! -L "$partdir/upper" ] || fail "Refusing symlink at $partdir/upper"
+if [ ! -e "$partdir/upper" ]; then
+    install -d -o 1000 -g 1000 -m 0700 "$partdir/upper" || fail "Cannot create $partdir/upper"
+fi
+[ -d "$partdir/upper" ] || fail "Expected a directory at $partdir/upper"
+contents=$(ls -A "$state/source") || fail "Cannot inspect $state/source"
+[ -z "$contents" ] || fail "Refusing to hide existing files in $state/source"
+
+attempts=0
+while [ ! -b "$source" ] && [ "$attempts" -lt 20 ]; do
+    sleep 0.25
+    attempts=$((attempts + 1))
+done
+[ -b "$source" ] || fail "Home partition $source did not appear within 5 seconds"
+
+mounted "$home" && check_home
+mounted "$state/source" && fail "$state/source is already mounted"
+clean_ext4 "$source" || fail "Refusing to mount $source: unreadable or invalid ext4 superblock, dirty filesystem, or journal recovery required"
+mount -t ext4 -o ro,noload,nosuid,nodev "$source" "$state/source" ||
+    fail "Cannot mount $source read-only at $state/source"
+trap 'if umount "$state/source"; then
+          rm -f "$marker"
+      else
+          echo "claw-home-data: cannot unmount $state/source" >&2
+      fi' EXIT
+: > "$marker"
+[ ! -L "$state/source/home" ] && [ -d "$state/source/home" ] &&
+    [ ! -L "$state/source/home/claw" ] && [ -d "$state/source/home/claw" ] &&
+    [ ! -L "$state/source/home/claw/.config" ] && [ -d "$state/source/home/claw/.config" ] ||
+    fail "Missing directory or symlink in /home/claw/.config on $source"
+modprobe overlay || fail "Cannot load overlay filesystem support"
+# Keep local files, including the shipped launcher configuration, visible first.
+mounted "$home" && check_home
+mount -t overlay -o "nosuid,nodev,lowerdir=$home:$state/source/home/claw,upperdir=$partdir/upper,workdir=$partdir/work" \
+    overlay "$home" || fail "Cannot mount home overlay at $home"
+trap - EXIT
