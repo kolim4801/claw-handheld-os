@@ -1,0 +1,423 @@
+diff --git a/extension/generated-captions.css b/extension/generated-captions.css
+index 0bf3f86..1d797a9 100644
+--- a/extension/generated-captions.css
++++ b/extension/generated-captions.css
+@@ -1,7 +1,7 @@
+ /* The marker exists only while this video's generated track owns the subtitle display. */
+ video[data-claw-generated-captions]::cue,
+ video[data-claw-generated-captions] + canvas[data-video-upscaler] + [data-claw-captions] > span {
+-  color: white !important;
++  color: #f2dcaf !important;
+   background-color: transparent !important;
+   text-shadow: -1px -1px 0 black, 0 -1px 0 black, 1px -1px 0 black,
+                -1px 0 0 black, 1px 0 0 black,
+diff --git a/extension/manifest.json b/extension/manifest.json
+index e3fb507..8bac736 100644
+--- a/extension/manifest.json
++++ b/extension/manifest.json
+@@ -1,7 +1,7 @@
+ {
+   "manifest_version": 3,
+   "name": "Claw Video Quality",
+-  "version": "1.4.8",
++  "version": "1.4.9",
+   "description": "Hardware-accelerated denoising and upscaling for Firefox on the Claw.",
+   "default_locale": "en",
+   "icons": {
+diff --git a/package-lock.json b/package-lock.json
+index 1215745..3ff49b2 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.8",
++  "version": "1.4.9",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "claw-video-quality",
+-      "version": "1.4.8",
++      "version": "1.4.9",
+       "license": "MIT",
+       "devDependencies": {
+         "@types/firefox-webext-browser": "^143.0.1",
+diff --git a/package.json b/package.json
+index 362b1ba..6605ffb 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.8",
++  "version": "1.4.9",
+   "private": true,
+   "type": "module",
+   "description": "Real-time upscaling of HTML5 videos in Firefox with FSRCNNX and Anime4K on WebGL2",
+diff --git a/src/content/ahead.ts b/src/content/ahead.ts
+index eeb77f9..88483b4 100644
+--- a/src/content/ahead.ts
++++ b/src/content/ahead.ts
+@@ -1,4 +1,5 @@
+ import {openClearHls} from './clear-hls';
++import { GeneratedCaptionPages } from './caption-pages';
+ /** A deliberately bounded path for finite, direct files Firefox can read with page-origin CORS. */
+ const RATE = 16000, HORIZON = 16, MAX_SIZE = 24 * 1024 * 1024, MAX_SECONDS = 180;
+ type Span = { start:number; end:number };
+@@ -62,7 +63,7 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+   const mseValid=(globalThis as typeof globalThis & {clawMseValid?:(v:HTMLVideoElement)=>boolean}).clawMseValid;
+   const valid=()=>!abort.signal.aborted && video.isConnected && video.currentSrc===url && !video.mediaKeys && (!url.startsWith('blob:') || mseValid?.(video)===true);
+   let epoch=0,id=0,ended=false,held=false,timer=0,timeout=0,seekTimeout=0,seekPriming=false,primed=false,announced=false;
+-  let data:Float32Array,spans:Span[]=[],index=0,track:TextTrack|null=null,active:{id:number;span:Span}|null=null;
++  let data:Float32Array,spans:Span[]=[],index=0,pages:GeneratedCaptionPages|null=null,active:{id:number;span:Span}|null=null;
+   const mse=url.startsWith('blob:')?(globalThis as typeof globalThis & {clawMseReader?:(v:HTMLVideoElement)=>Awaited<ReturnType<typeof openClearHls>>}).clawMseReader:undefined;
+   const master=/\.m3u8(?:[?#]|$)/i.test(url)?url:null;
+   let reader:Awaited<ReturnType<typeof openClearHls>>|null=null, offset=0, windowEnd=0, scheduledThrough=-1;
+@@ -82,19 +83,19 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+   function resume(){clearTimeout(seekTimeout);seekPriming=false;if(held){held=false;void video.play().catch(()=>{});}}
+   function stop(){if(ended)return;ended=true;requestAbort?.abort();abort.abort();clearInterval(timer);clearTimeout(timeout);clearTimeout(seekTimeout);
+     video.removeEventListener('seeking',seek);video.removeEventListener('loadstart',stop);video.removeEventListener('encrypted',stop);video.removeEventListener('play',unhold);window.removeEventListener('pagehide',stop);
+-    port.disconnect();stopTrack();if(video.currentSrc===url)resume();}
++    pages?.dispose();port.disconnect();stopTrack();if(video.currentSrc===url)resume();}
+   function fail(msg:string){stop();notice(msg);}
+   function unhold(){held=false;}
+   function seek(event?:Event){
+     epoch++;active=null;primed=false;
+     port.postMessage({type:'cancel',epoch});
+-    if(event && track && (!video.paused || held)){
++    if(event && pages && (!video.paused || held)){
+       clearTimeout(seekTimeout);
+       seekPriming=true;
+       if(!video.paused){video.pause();held=true;}
+       seekTimeout=window.setTimeout(resume,3000);
+     }
+-    if(track)for(const c of Array.from(track.cues||[]))track.removeCue(c);
++    pages?.clear();
+     scheduledThrough=-1;nextRefill=0;
+     if(reader){windowEnd=0;void loadWindow(video.currentTime).then(tick);return;}
+     index=spans.findIndex(s=>s.end>video.currentTime);if(index<0)index=spans.length;
+@@ -102,7 +103,7 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+   }
+   function tick(){
+     if(!valid()){stop();return;}
+-    if(!data || !track || active || loading)return;
++    if(!data || !pages || active || loading)return;
+     const now=video.currentTime;
+     while(index<spans.length && spans[index].end<=now)index++;
+     const span=spans[index];
+@@ -124,8 +125,7 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+     if(!valid() || !active || reply.epoch!==epoch || reply.id!==active.id)return;
+     const span=active.span;active=null;
+     if(reply.error){fail(reply.error);return;}
+-    if(reply.text && span.end>video.currentTime && track){
+-      track.addCue(new VTTCue(span.start,span.end,reply.text));
++    if(reply.text && pages?.add(reply.text,span.start,span.end)){
+       if(!announced){announced=true;notice('Generated English subtitles ready. If live captions are on, switch them off with LB.');}
+     }
+     if(!primed){primed=true;clearTimeout(timeout);resume();}tick();
+@@ -147,7 +147,7 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+     }
+     if(!valid())return;
+     if(!video.paused){video.pause();held=true;}
+-    track=begin();timer=window.setInterval(tick,200);if(reader)tick();else seek();
++    pages=new GeneratedCaptionPages(video,begin());timer=window.setInterval(tick,200);if(reader)tick();else seek();
+   })().catch(e=>{if(!ended)fail(e instanceof Error?e.message:'Could not prepare subtitles.');});
+   return stop;
+ }
+diff --git a/src/content/caption-pages.ts b/src/content/caption-pages.ts
+new file mode 100644
+index 0000000..35cf437
+--- /dev/null
++++ b/src/content/caption-pages.ts
+@@ -0,0 +1,122 @@
++interface CaptionPage {
++  text: string;
++  start: number;
++  end: number;
++}
++
++export function captionPages(text: string, start: number, end: number, fits: (line: string) => boolean): CaptionPage[] {
++  if (end <= start || !text.trim()) return [];
++  const rows: string[] = [];
++  let row = '';
++  for (const word of text.trim().split(/\s+/u)) {
++    const joined = row ? row + ' ' + word : word;
++    if (fits(joined)) {
++      row = joined;
++      continue;
++    }
++    if (row) rows.push(row);
++    if (fits(word)) {
++      row = word;
++      continue;
++    }
++    row = '';
++    for (const char of word) {
++      if (row && !fits(row + char)) {
++        rows.push(row);
++        row = '';
++      }
++      row += char;
++    }
++  }
++  if (row) rows.push(row);
++
++  const pages: { text: string; weight: number }[] = [];
++  for (let index = 0; index < rows.length; index += 2) {
++    const pair = rows.slice(index, index + 2).join('\n');
++    pages.push({ text: pair, weight: Array.from(pair).length });
++  }
++  const total = pages.reduce((sum, page) => sum + page.weight, 0);
++  let elapsed = 0;
++  let previous = start;
++  return pages.map((page, index) => {
++    elapsed += page.weight;
++    const next = index === pages.length - 1 ? end : start + (end - start) * elapsed / total;
++    const result = { text: page.text, start: previous, end: next };
++    previous = next;
++    return result;
++  });
++}
++
++interface Translation extends CaptionPage {
++  cues: VTTCue[];
++}
++
++/** Reflow upcoming translations when the video viewport changes. */
++export class GeneratedCaptionPages {
++  private readonly measure = document.createElement('canvas').getContext('2d');
++  private readonly resize = new ResizeObserver(() => this.reflow());
++  private readonly video: HTMLVideoElement;
++  private readonly track: TextTrack;
++  private translations: Translation[] = [];
++  private lastEnd = 0;
++  private width = 0;
++  private font = '';
++
++  constructor(video: HTMLVideoElement, track: TextTrack) {
++    this.video = video;
++    this.track = track;
++    this.reflow();
++    this.resize.observe(video);
++  }
++
++  add(text: string, start: number, end: number): boolean {
++    const time = this.video.currentTime;
++    start = Math.max(start, this.lastEnd);
++    if (end <= Math.max(start, time) || !text.trim()) return false;
++    this.translations = this.translations.filter(item => item.end > time);
++    const translation = { text, start, end, cues: [] };
++    this.place(translation);
++    this.translations.push(translation);
++    this.lastEnd = end;
++    return true;
++  }
++
++  clear(): void {
++    for (const cue of Array.from(this.track.cues ?? [])) this.track.removeCue(cue);
++    this.translations = [];
++    this.lastEnd = 0;
++  }
++
++  dispose(): void {
++    this.resize.disconnect();
++  }
++
++  private reflow(): void {
++    const h = Math.max(1, this.video.clientHeight);
++    const w = Math.max(1, this.video.clientWidth);
++    const aspect = this.video.videoWidth / this.video.videoHeight || w / h;
++    // Measure slightly larger than either renderer and leave padding for the native cue box.
++    const width = Math.max(1, Math.floor(Math.min(w, h * aspect) * .85));
++    const font = `700 ${Math.max(14, Math.ceil(h * .062))}px sans-serif`;
++    if (width === this.width && font === this.font) return;
++    this.width = width;
++    this.font = font;
++    if (this.measure) this.measure.font = font;
++    this.translations = this.translations.filter(item => item.end > this.video.currentTime);
++    for (const translation of this.translations) {
++      for (const cue of translation.cues) this.track.removeCue(cue);
++      this.place(translation);
++    }
++  }
++
++  private place(translation: Translation): void {
++    const pages = captionPages(translation.text, translation.start, translation.end,
++      line => Array.from(line).length <= 38 && (this.measure?.measureText(line).width ?? line.length * 11) <= this.width);
++    translation.cues = pages.map(page => {
++      const text = page.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
++      const cue = new VTTCue(page.start, page.end, text);
++      this.track.addCue(cue);
++      return cue;
++    });
++  }
++}
+diff --git a/src/content/captions.ts b/src/content/captions.ts
+index e79d00e..6924c17 100644
+--- a/src/content/captions.ts
++++ b/src/content/captions.ts
+@@ -25,6 +25,7 @@ export class PlayerCaptions {
+   private timer = 0;
+   private route: string;
+   private busy = false;
++  private canvasActive = false;
+   private nextFrame: number | null = null;
+   private readonly timedText = new WeakMap<VTTCue,{source:string;parts:{at:number;line:string}[]}>();
+ 
+@@ -71,7 +72,8 @@ export class PlayerCaptions {
+       return;
+     }
+     if (!this.selected || !isOnDemand(this.video)) { this.video.removeAttribute('data-claw-generated-captions');this.draw(''); return; }
+-    const tracks = Array.from(this.video.textTracks).filter(t => caption(t) && t.mode==='showing');
++    const tracks = Array.from(this.video.textTracks).filter(t => caption(t) &&
++      (t.mode==='showing' || t===this.generated && this.canvasActive && t.mode==='hidden'));
+     this.video.toggleAttribute('data-claw-generated-captions', tracks.length===1 && tracks[0]===this.generated);
+     for (const t of this.observed) if (!tracks.includes(t)) {
+       t.removeEventListener('cuechange',this.update);
+@@ -117,12 +119,22 @@ export class PlayerCaptions {
+     for (const t of Array.from(this.video.textTracks)) {
+       if (!caption(t) || (t!==track && t.mode!=='showing')) continue;
+       this.saved.set(t,t.mode);
+-      t.mode=t===track?'showing':'disabled';
++      t.mode=t!==track?'disabled':t===this.generated && this.canvasActive?'hidden':'showing';
+     }
+     this.selected=track;
+     this.update();
+   }
+ 
++  /** Show a generated cue either in the scaler overlay or in Firefox's native track. */
++  setCanvasActive(active: boolean): void {
++    if (active === this.canvasActive) return;
++    this.canvasActive = active;
++    if (this.generated && this.generated.mode !== 'disabled') {
++      this.generated.mode = active ? 'hidden' : 'showing';
++      this.update();
++    }
++  }
++
+   startAhead(port:browser.runtime.Port){
+     this.stopAhead?.();
+     this.stopAhead=ahead(this.video,port,()=>{
+diff --git a/src/content/perf.ts b/src/content/perf.ts
+index 0751e52..603e5ef 100644
+--- a/src/content/perf.ts
++++ b/src/content/perf.ts
+@@ -9,6 +9,11 @@ const MIN_VIDEO_FPS = 10;
+ /** Share of the interval between frames beyond which our work counts as "heavy". */
+ const HEAVY_COST_SHARE = 0.5;
+ 
++/** A GPU cost measurement can affect the governor only in a low-render-rate window. */
++export function needsGpuCost(renderFps:number,videoFps:number):boolean {
++  return videoFps>=MIN_VIDEO_FPS && renderFps<videoFps*MIN_RENDER_SHARE;
++}
++
+ /**
+  * Detects when upscaling cannot keep up with the video because of its own cost: rendering
+  * stays below a share of the video's frames **and** the measured time to complete a frame on
+@@ -29,7 +34,7 @@ export class PerfGovernor {
+       this.strikes = 0;
+       return false;
+     }
+-    const lagging = renderFps < videoFps * MIN_RENDER_SHARE;
++    const lagging = needsGpuCost(renderFps, videoFps);
+     const expensive = frameCostMs > (1000 / videoFps) * HEAVY_COST_SHARE;
+     this.strikes = lagging && expensive ? this.strikes + 1 : 0;
+     if (this.strikes < STRIKE_LIMIT) return false;
+diff --git a/src/content/session.ts b/src/content/session.ts
+index 214dcf1..af65c93 100644
+--- a/src/content/session.ts
++++ b/src/content/session.ts
+@@ -6,7 +6,7 @@ import { log } from '../shared/log';
+ import { evaluateLayout, MIN_BOX, type Layout } from './layout';
+ import { PlayerCaptions } from './captions';
+ import { Overlay, videoOrigin } from './overlay';
+-import { FpsMeter, PerfGovernor, type GpuBudget } from './perf';
++import { FpsMeter, PerfGovernor, needsGpuCost, type GpuBudget } from './perf';
+ 
+ /** How long a video must stay off screen before its WebGL context is released. */
+ const RELEASE_OFFSCREEN_MS = 10_000;
+@@ -58,8 +58,9 @@ export class VideoSession {
+   /** The last frame was drawn below the threshold, with sharpening only. */
+   private sharpenOnly = false;
+   private frames = 0;
+-  /** Measure the cost of the next frame (once per FpsMeter window). */
++  /** Measure at startup, while diagnosing, or when scaling falls behind playback. */
+   private measureNext = true;
++  private sampledInWindow = false;
+   /** Last measured cost: upload + draw until the GPU has completed it, in ms. */
+   private frameCost = 0;
+   /** Position of the A/B line, moved with Ctrl + mouse; back to the middle when turned on again. */
+@@ -248,6 +249,7 @@ export class VideoSession {
+     if (this.disposed) return;
+     const status = this.render();
+     if (status.code !== 'active') this.showNative(status);
++    this.captions.setCanvasActive(status.code === 'active');
+     if (status.code !== this.status.code || status.detail !== this.status.detail) {
+       const v = this.video;
+       log(`#${this.id}`, status.code, status.detail ?? '', `${v.videoWidth}×${v.videoHeight}`, v.currentSrc.slice(0, 100));
+@@ -332,9 +334,10 @@ export class VideoSession {
+       const t0 = performance.now();
+       upscaler.render(v, v.videoWidth, v.videoHeight, layout.sharpenOnly ? this.sharpenOptions : this.options);
+       if (this.measureNext) {
+-        // Synchronous wait on the GPU once per window: the real cost of our work.
++        // Complete a frame only when an actual GPU cost measurement is needed.
+         upscaler.finish();
+         this.frameCost = performance.now() - t0;
++        this.sampledInWindow = true;
+         this.measureNext = false;
+       }
+       return null;
+@@ -347,8 +350,11 @@ export class VideoSession {
+ 
+   private updateStats(): void {
+     if (!this.meter.frame(performance.now(), this.videoFrames)) return;
+-    this.measureNext = true;
+-    if (this.video.paused || !this.governor.sample(this.meter.fps, this.meter.videoFps, this.frameCost)) return;
++    const { fps, videoFps } = this.meter;
++    const cost = this.sampledInWindow ? this.frameCost : 0;
++    this.sampledInWindow = false;
++    this.measureNext = this.settings.showInfo || needsGpuCost(fps, videoFps);
++    if (this.video.paused || !this.governor.sample(fps, videoFps, cost)) return;
+     log(
+       `#${this.id} rendering cannot keep up, reducing the load:`,
+       `${this.meter.fps.toFixed(0)}/${this.meter.videoFps.toFixed(0)} fps, ${this.frameCost.toFixed(1)} ms per frame`,
+diff --git a/test/unit/caption-pages.test.ts b/test/unit/caption-pages.test.ts
+new file mode 100644
+index 0000000..7ff5267
+--- /dev/null
++++ b/test/unit/caption-pages.test.ts
+@@ -0,0 +1,33 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { captionPages } from '../../src/content/caption-pages.ts';
++
++test('long generated captions keep every word in consecutive two-line pages', () => {
++  const text = 'We have to leave the station. Tell the others to wait at the dock until the ship comes back.';
++  const fits = (line: string) => line.length <= 21;
++  const pages = captionPages(text, 20, 28, fits);
++
++  assert.ok(pages.length > 1);
++  assert.equal(pages.map(page => page.text).join(' ').replace(/\s+/g, ' '), text);
++  assert.equal(pages[0].start, 20);
++  assert.equal(pages.at(-1)?.end, 28);
++  for (const [index, page] of pages.entries()) {
++    const lines = page.text.split('\n');
++    assert.ok(lines.length <= 2 && lines.every(fits));
++    assert.ok(page.end > page.start);
++    if (index) assert.equal(page.start, pages[index - 1].end);
++  }
++});
++
++test('an unusually wide word wraps without dropping characters on a narrow player', () => {
++  const pages = captionPages('extraordinarily', 0, 3, line => line.length <= 4);
++  assert.equal(pages.map(page => page.text).join('').replace(/\s/g, ''), 'extraordinarily');
++  assert.ok(pages.every(page => page.text.split('\n').every(line => line.length <= 4)));
++});
++
++test('short captions and the original playback interval are retained', () => {
++  assert.deepEqual(captionPages('  Excellent. ', 1, 2, () => true),
++    [{ text: 'Excellent.', start: 1, end: 2 }]);
++  assert.deepEqual(captionPages(' ', 1, 2, () => true), []);
++  assert.deepEqual(captionPages('Hold.', 1, 1, () => true), []);
++});

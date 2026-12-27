@@ -1,0 +1,253 @@
+diff --git a/extension/manifest.json b/extension/manifest.json
+index 13e792f..fb8d3b9 100644
+--- a/extension/manifest.json
++++ b/extension/manifest.json
+@@ -1,7 +1,7 @@
+ {
+   "manifest_version": 3,
+   "name": "Claw Video Quality",
+-  "version": "1.4.14",
++  "version": "1.4.15",
+   "description": "Hardware-accelerated denoising and upscaling for Firefox on the Claw.",
+   "default_locale": "en",
+   "icons": {
+@@ -22,6 +22,16 @@
+     ]
+   },
+   "content_scripts": [
++    {
++      "matches": [
++        "<all_urls>"
++      ],
++      "js": [
++        "cursor.js"
++      ],
++      "all_frames": true,
++      "run_at": "document_start"
++    },
+     {
+       "matches": [
+         "https://player.vidzee.wtf/*"
+diff --git a/package-lock.json b/package-lock.json
+index fc2949e..4661c71 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.14",
++  "version": "1.4.15",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "claw-video-quality",
+-      "version": "1.4.14",
++      "version": "1.4.15",
+       "license": "MIT",
+       "devDependencies": {
+         "@types/firefox-webext-browser": "^143.0.1",
+diff --git a/package.json b/package.json
+index 340d27a..114d858 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.14",
++  "version": "1.4.15",
+   "private": true,
+   "type": "module",
+   "description": "Real-time upscaling of HTML5 videos in Firefox with FSRCNNX and Anime4K on WebGL2",
+diff --git a/scripts/build.mjs b/scripts/build.mjs
+index e6f596a..74a2eae 100644
+--- a/scripts/build.mjs
++++ b/scripts/build.mjs
+@@ -25,6 +25,7 @@ const extension = {
+   entryPoints: {
+     content: 'src/content/main.ts',
+     'mse-early':'src/content/mse-early.ts',
++    cursor: 'src/content/cursor.ts',
+     background: 'src/background/main.ts',
+     onboarding: 'src/onboarding/onboarding.ts',
+   },
+diff --git a/src/background/captions.ts b/src/background/captions.ts
+index 016b072..ec14c3a 100644
+--- a/src/background/captions.ts
++++ b/src/background/captions.ts
+@@ -16,17 +16,20 @@ async function revoke(tabId:number){
+   grants.delete(tabId);
+   await browser.scripting.unregisterContentScripts({ids:[g.id]}).catch(()=>{});
+   await browser.tabs.sendMessage(tabId,{type:'disarm-mse'}).catch(()=>{});
+-  aheadSessions.get(tabId)?.();
++  if(aheadSession?.tabId===tabId)aheadSession.stop();
+ }
+-browser.tabs.onRemoved.addListener(tabId=>{void revoke(tabId);});
++browser.tabs.onRemoved.addListener(tabId=>{
++  if(aheadSession?.tabId===tabId)aheadSession.stop();
++  void revoke(tabId);
++});
+ browser.tabs.onUpdated.addListener((tabId,change)=>{const g=grants.get(tabId);if(g && change.url && change.url!==g.page)void revoke(tabId);});
+ export function isMseArmed(tabId?:number,top?:string,url?:string,frameId?:number){
+   if(tabId===undefined || !top || !url || !frameId)return false;
+   if(automaticMsePair(top,url))return "automatic" as const;
+   const g=grants.get(tabId);return !!g && g.page===top && g.top===new URL(top).origin && g.frame===new URL(url).origin;
+ }
+-const busy=new Set<number>();
+-const aheadSessions=new Map<number,()=>void>();
++const busy=new Map<number,object>();
++let aheadSession:{tabId:number;stop:()=>void}|undefined;
+ const AUTO_KEY='clawGeneratedCaptionsEnabled';
+ const PREPARING='Preparing ahead subtitles.';
+ 
+@@ -36,25 +39,26 @@ async function automaticEnabled():Promise<boolean> {
+ }
+ 
+ export function followActiveTab(tabId:number):void {
+-  const others=Array.from(aheadSessions).filter(([id])=>id!==tabId);
+-  for(const [,stop] of others)stop();
++  const previous=aheadSession?.tabId!==tabId ? aheadSession : undefined;
++  previous?.stop();
+   const retry=()=>void browser.tabs.sendMessage(tabId,{
+     type:'retry-automatic-captions'
+   } satisfies Message).catch(()=>undefined);
+-  if(others.length)setTimeout(retry,550);
++  if(previous)setTimeout(retry,550);
+   else retry();
+ }
+ 
+ export async function autoStartCaptions(tabId:number):Promise<string> {
+-  if(aheadSessions.size || !(await automaticEnabled()))return '';
++  if(aheadSession || !(await automaticEnabled()))return '';
+   return activateCaptions(tabId,undefined,true,false,false,true);
+ }
+ 
+ export async function toggleGeneratedCaptions(tabId:number):Promise<void> {
+-  const stop=aheadSessions.get(tabId);
+-  if(stop){
+-    await browser.storage.local.set({[AUTO_KEY]:false});
+-    stop();
++  const current=aheadSession;
++  if(current?.tabId===tabId){
++    const setting=browser.storage.local.set({[AUTO_KEY]:false});
++    current.stop();
++    await setting;
+     return;
+   }
+   await browser.storage.local.set({[AUTO_KEY]:true});
+@@ -64,17 +68,27 @@ export async function toggleGeneratedCaptions(tabId:number):Promise<void> {
+ 
+ export async function activateCaptions(tabId:number, text?:string,startAhead=false,armMse=false,confirmVod=false,automatic=false):Promise<string> {
+   if(armMse && grants.has(tabId)){await revoke(tabId);return 'Iframe audio capture disabled.';}
+-  if(startAhead && aheadSessions.has(tabId)){if(!automatic)aheadSessions.get(tabId)!();return 'Ahead subtitles already running.';}
+-  if(startAhead && aheadSessions.size)return 'Stop the other ahead-subtitle session first.';
++  if(startAhead && aheadSession)return 'Ahead subtitles already running.';
+   if(busy.has(tabId))return 'Subtitle selection is already in progress.';
+-  busy.add(tabId);
+   const key=crypto.randomUUID();
+   const task={tabId,offers:[] as Offer[]};
++  busy.set(tabId,task);
+   requests.set(key,task);
++  function releaseRequest(){
++    requests.delete(key);
++    if(busy.get(tabId)===task)busy.delete(tabId);
++  }
++  function cancelStart(){
++    if(aheadSession===session)aheadSession=undefined;
++    releaseRequest();
++  }
++  const session=startAhead ? {tabId,stop:cancelStart} : undefined;
++  if(session)aheadSession=session;
+   try {
+     await browser.tabs.sendMessage(tabId,{type:'caption-query',request:key,automatic} satisfies Message).catch(()=>undefined);
+     // Each content script replies separately, since sendMessage only returns one frame's response.
+     await new Promise(resolve=>setTimeout(resolve,150));
++    if(session && aheadSession!==session)return '';
+     const target=task.offers.sort((a,b)=>b.score-a.score || a.frameId-b.frameId)[0];
+     if(!target) return 'No visible video found. Enable the extension for this site and start the video.';
+     if(confirmVod)return browser.tabs.sendMessage(tabId,{type:'confirm-vod',session:target.session,documentKey:target.documentKey} satisfies Message,{frameId:target.frameId});
+@@ -89,22 +103,32 @@ export async function activateCaptions(tabId:number, text?:string,startAhead=fal
+       grants.set(tabId,{top:new URL(tab.url).origin,page:tab.url,frame:target.origin,id});
+       return 'Iframe audio armed.';
+     }
+-    if(startAhead){
++    if(session){
+       if(automatic){
+         const ready=await browser.tabs.sendMessage(tabId,{
+           type:'prepare-automatic-captions',session:target.session,documentKey:target.documentKey
+         } satisfies Message,{frameId:target.frameId}).catch(()=>false);
+-        if(!ready || !(await browser.tabs.get(tabId)).active || !(await automaticEnabled()))return '';
++        if(!ready)return '';
+       }
+-      if(aheadSessions.size)return 'Stop the other ahead-subtitle session first.';
++      const active=await browser.tabs.get(tabId).then(tab=>tab.active,()=>false);
++      if(!active || !(await automaticEnabled()) || aheadSession!==session)return '';
+       const page=browser.tabs.connect(tabId,{name:'claw-vod-ahead',frameId:target.frameId});
+       let native:browser.runtime.Port|null=null, closed=false;
+-      function close(){if(closed)return;closed=true;queue.close();aheadSessions.delete(tabId);native?.disconnect();page.disconnect();}
+-      aheadSessions.set(tabId,()=>{
++      function close(){
++        if(closed)return;
++        closed=true;
++        queue.close();
++        if(aheadSession===session)aheadSession=undefined;
++        native?.disconnect();
++        page.disconnect();
++      }
++      session.stop=()=>{
+         if(closed)return;
++        if(aheadSession===session)aheadSession=undefined;
++        queue.close();
+         try{page.postMessage({type:'stop'});}catch{close();return;}
+         setTimeout(close,500);
+-      });
++      };
+       page.onDisconnect.addListener(close);
+       const queue=new SpeechQueue(request=>{
+         if(!native){
+@@ -127,5 +151,8 @@ export async function activateCaptions(tabId:number, text?:string,startAhead=fal
+       return PREPARING;
+     }
+     return await browser.tabs.sendMessage(tabId,{type:'caption-apply',documentKey:target.documentKey,session:target.session,text} satisfies Message,{frameId:target.frameId}) || 'The video changed. Try again.';
+-  } finally { requests.delete(key);busy.delete(tabId); }
++  } finally {
++    releaseRequest();
++    if(session && aheadSession===session && session.stop===cancelStart)aheadSession=undefined;
++  }
+ }
+diff --git a/src/content/cursor.ts b/src/content/cursor.ts
+new file mode 100644
+index 0000000..235e8c9
+--- /dev/null
++++ b/src/content/cursor.ts
+@@ -0,0 +1,30 @@
++/** Leave click and wheel events alone. The pointer is shown only by real mouse motion. */
++function manageCursor(root: HTMLElement): void {
++  let timer = 0;
++  const hide = () => {
++    window.clearTimeout(timer);
++    timer = 0;
++    root.dataset.clawBrowserCursor = 'hidden';
++  };
++
++  hide();
++  document.addEventListener('pointermove', (event) => {
++    if (!event.isTrusted || event.pointerType !== 'mouse' ||
++        (!event.movementX && !event.movementY)) return;
++    if (root.dataset.clawBrowserCursor !== 'visible') root.dataset.clawBrowserCursor = 'visible';
++    window.clearTimeout(timer);
++    timer = window.setTimeout(hide, 3000);
++  }, { capture: true, passive: true });
++
++  document.addEventListener('pointerdown', (event) => {
++    if (event.isTrusted && event.pointerType === 'touch') hide();
++  }, { capture: true, passive: true });
++  document.addEventListener('visibilitychange', () => {
++    if (document.hidden) hide();
++  });
++  window.addEventListener('pagehide', hide);
++}
++
++const root = document.documentElement;
++if (root) manageCursor(root);
++else document.addEventListener('DOMContentLoaded', () => manageCursor(document.documentElement), { once: true });

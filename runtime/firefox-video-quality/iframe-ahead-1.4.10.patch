@@ -1,0 +1,124 @@
+diff --git a/extension/manifest.json b/extension/manifest.json
+index 8bac736..e652f93 100644
+--- a/extension/manifest.json
++++ b/extension/manifest.json
+@@ -1,7 +1,7 @@
+ {
+   "manifest_version": 3,
+   "name": "Claw Video Quality",
+-  "version": "1.4.9",
++  "version": "1.4.10",
+   "description": "Hardware-accelerated denoising and upscaling for Firefox on the Claw.",
+   "default_locale": "en",
+   "icons": {
+diff --git a/package-lock.json b/package-lock.json
+index 3ff49b2..3cc17e3 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.9",
++  "version": "1.4.10",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "claw-video-quality",
+-      "version": "1.4.9",
++      "version": "1.4.10",
+       "license": "MIT",
+       "devDependencies": {
+         "@types/firefox-webext-browser": "^143.0.1",
+diff --git a/package.json b/package.json
+index 6605ffb..8e9eae7 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.9",
++  "version": "1.4.10",
+   "private": true,
+   "type": "module",
+   "description": "Real-time upscaling of HTML5 videos in Firefox with FSRCNNX and Anime4K on WebGL2",
+diff --git a/src/content/captions.ts b/src/content/captions.ts
+index 6924c17..a3dd996 100644
+--- a/src/content/captions.ts
++++ b/src/content/captions.ts
+@@ -26,6 +26,8 @@ export class PlayerCaptions {
+   private route: string;
+   private busy = false;
+   private canvasActive = false;
++  private ownershipWindow = 0;
++  private ownershipAttempts = 0;
+   private nextFrame: number | null = null;
+   private readonly timedText = new WeakMap<VTTCue,{source:string;parts:{at:number;line:string}[]}>();
+ 
+@@ -72,8 +74,8 @@ export class PlayerCaptions {
+       return;
+     }
+     if (!this.selected || !isOnDemand(this.video)) { this.video.removeAttribute('data-claw-generated-captions');this.draw(''); return; }
+-    const tracks = Array.from(this.video.textTracks).filter(t => caption(t) &&
+-      (t.mode==='showing' || t===this.generated && this.canvasActive && t.mode==='hidden'));
++    const showing = Array.from(this.video.textTracks).filter(t => caption(t) && t.mode==='showing');
++    const tracks = this.generated ? this.keepGeneratedTrack(this.generated, showing) : showing;
+     this.video.toggleAttribute('data-claw-generated-captions', tracks.length===1 && tracks[0]===this.generated);
+     for (const t of this.observed) if (!tracks.includes(t)) {
+       t.removeEventListener('cuechange',this.update);
+@@ -95,8 +97,37 @@ export class PlayerCaptions {
+     this.draw(Array.from(lines).join('\n'));
+   };
+ 
++  private get generatedMode(): TextTrackMode {
++    return this.canvasActive ? 'hidden' : 'showing';
++  }
++
++  private keepGeneratedTrack(generated: TextTrack, showing: TextTrack[]): TextTrack[] {
++    const competing = showing.filter(track => track !== generated);
++    if (generated.mode === this.generatedMode && !competing.length) return [generated];
++
++    // Let a provider change its track once, but stop rather than repeatedly fighting a player
++    // that automatically reverses any mode change.
++    const now = performance.now();
++    if (now - this.ownershipWindow >= 1000) {
++      this.ownershipWindow = now;
++      this.ownershipAttempts = 0;
++    }
++    if (++this.ownershipAttempts > 4) {
++      this.stopAhead?.();
++      this.notify('The player keeps changing subtitle tracks. Generated subtitles stopped.');
++      return [];
++    }
++    for (const track of competing) {
++      if (!this.saved.has(track)) this.saved.set(track, track.mode);
++      track.mode = 'disabled';
++    }
++    if (generated.mode !== this.generatedMode) generated.mode = this.generatedMode;
++    return [generated];
++  }
++
+   private restore() {
+     this.generated=null;this.video.removeAttribute('data-claw-generated-captions');
++    this.ownershipAttempts=0;this.ownershipWindow=0;
+     this.file?.remove();
+     this.file=null;
+     for (const [t,mode] of this.saved) {
+@@ -119,7 +150,7 @@ export class PlayerCaptions {
+     for (const t of Array.from(this.video.textTracks)) {
+       if (!caption(t) || (t!==track && t.mode!=='showing')) continue;
+       this.saved.set(t,t.mode);
+-      t.mode=t!==track?'disabled':t===this.generated && this.canvasActive?'hidden':'showing';
++      t.mode=t!==track?'disabled':t===this.generated?this.generatedMode:'showing';
+     }
+     this.selected=track;
+     this.update();
+@@ -130,7 +161,7 @@ export class PlayerCaptions {
+     if (active === this.canvasActive) return;
+     this.canvasActive = active;
+     if (this.generated && this.generated.mode !== 'disabled') {
+-      this.generated.mode = active ? 'hidden' : 'showing';
++      this.generated.mode = this.generatedMode;
+       this.update();
+     }
+   }

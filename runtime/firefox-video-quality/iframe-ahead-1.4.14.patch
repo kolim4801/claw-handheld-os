@@ -1,0 +1,199 @@
+diff --git a/extension/manifest.json b/extension/manifest.json
+index 67be9c0..13e792f 100644
+--- a/extension/manifest.json
++++ b/extension/manifest.json
+@@ -1,7 +1,7 @@
+ {
+   "manifest_version": 3,
+   "name": "Claw Video Quality",
+-  "version": "1.4.13",
++  "version": "1.4.14",
+   "description": "Hardware-accelerated denoising and upscaling for Firefox on the Claw.",
+   "default_locale": "en",
+   "icons": {
+diff --git a/package-lock.json b/package-lock.json
+index e7dd59d..fc2949e 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.13",
++  "version": "1.4.14",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "claw-video-quality",
+-      "version": "1.4.13",
++      "version": "1.4.14",
+       "license": "MIT",
+       "devDependencies": {
+         "@types/firefox-webext-browser": "^143.0.1",
+diff --git a/package.json b/package.json
+index 91b50a8..340d27a 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.13",
++  "version": "1.4.14",
+   "private": true,
+   "type": "module",
+   "description": "Real-time upscaling of HTML5 videos in Firefox with FSRCNNX and Anime4K on WebGL2",
+diff --git a/src/background/captions.ts b/src/background/captions.ts
+index 3cca1bf..016b072 100644
+--- a/src/background/captions.ts
++++ b/src/background/captions.ts
+@@ -115,11 +115,13 @@ export async function activateCaptions(tabId:number, text?:string,startAhead=fal
+         native.postMessage(request);
+       },reply=>page.postMessage(reply));
+       page.onMessage.addListener(raw=>{
+-        const msg=raw as {type?:string;pcm?:string;epoch?:number;id?:number};
++        const msg=raw as {type?:string;pcm?:string;timing?:unknown;epoch?:number;id?:number};
+         if(!Number.isSafeInteger(msg.epoch) || msg.epoch!<0){close();return;}
+         if(msg.type==='cancel'){queue.cancel(msg.epoch!);return;}
+         if(msg.type!=='pcm' || typeof msg.pcm!=='string' || msg.pcm.length>460000 || !Number.isSafeInteger(msg.id)){close();return;}
+-        queue.enqueue({id:msg.id!,epoch:msg.epoch!,pcm:msg.pcm});
++        if(msg.timing!==undefined && msg.timing!==true){close();return;}
++        const request={id:msg.id!,epoch:msg.epoch!,pcm:msg.pcm};
++        queue.enqueue(msg.timing===true ? {...request,timing:true} : request);
+       });
+       page.postMessage({session:target.session,documentKey:target.documentKey,automatic});
+       return PREPARING;
+diff --git a/src/background/speech-queue.ts b/src/background/speech-queue.ts
+index cbd172d..c24aba1 100644
+--- a/src/background/speech-queue.ts
++++ b/src/background/speech-queue.ts
+@@ -1,5 +1,5 @@
+-export interface SpeechRequest { id:number; epoch:number; pcm:string }
+-export interface SpeechReply { id:number; epoch:number; text?:string; error?:string }
++export interface SpeechRequest { id:number; epoch:number; pcm:string; timing?:true }
++export interface SpeechReply { id:number; epoch:number; text?:string; segments?:unknown; error?:string }
+ 
+ /** A native host accepts one request at a time. Seeking invalidates its reply without
+  * unloading the model. Only the newest unsent request survives a second seek. */
+diff --git a/src/content/ahead.ts b/src/content/ahead.ts
+index 0776921..eb6b3ac 100644
+--- a/src/content/ahead.ts
++++ b/src/content/ahead.ts
+@@ -1,10 +1,11 @@
+ import { monoPcm } from './mono-pcm';
++import { timedCues } from './timed-cues';
+ import {openClearHls} from './clear-hls';
+ import { GeneratedCaptionPages } from './caption-pages';
+ /** A deliberately bounded path for finite, direct files Firefox can read with page-origin CORS. */
+ const RATE = 16000, HORIZON = 16, MAX_SIZE = 24 * 1024 * 1024, MAX_SECONDS = 180;
+ type Span = { start:number; end:number };
+-type Reply = { epoch:number; id:number; text?:string; error?:string };
++type Reply = { epoch:number; id:number; text?:string; segments?:unknown; error?:string };
+ 
+ /** Steady broadband noise and constant tones can cross the amplitude threshold without speech. */
+ async function speech(samples:Float32Array,signal:AbortSignal):Promise<Span[]> {
+@@ -75,7 +76,7 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+   const mseValid=(globalThis as typeof globalThis & {clawMseValid?:(v:HTMLVideoElement)=>boolean}).clawMseValid;
+   const valid=()=>!abort.signal.aborted && video.isConnected && video.currentSrc===url && !video.mediaKeys && (!url.startsWith('blob:') || mseValid?.(video)===true);
+   let epoch=0,id=0,ended=false,timer=0,timeout=0;
+-  let data:Float32Array,spans:Span[]=[],index=0,pages:GeneratedCaptionPages|null=null,active:{id:number;span:Span}|null=null;
++  let data:Float32Array,spans:Span[]=[],index=0,pages:GeneratedCaptionPages|null=null,active:{id:number;span:Span;audioStart:number;sampleCount:number}|null=null;
+   const mse=url.startsWith('blob:')?(globalThis as typeof globalThis & {clawMseReader?:(v:HTMLVideoElement)=>Awaited<ReturnType<typeof openClearHls>>}).clawMseReader:undefined;
+   const master=/\.m3u8(?:[?#]|$)/i.test(url)?url:null;
+   let scanned:{buffer:ArrayBufferLike;byteOffset:number;length:number;start:number;spans:Span[]}|undefined;
+@@ -125,7 +126,7 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+     if(waitingForAudio){if(performance.now()>=nextRefill)void loadWindow(video.currentTime).then(tick);return;}
+     if(!data)return;
+     const now=video.currentTime;
+-    while(index<spans.length && spans[index].start<now)index++;
++    while(index<spans.length && spans[index].end<=now)index++;
+     const span=spans[index];
+     if(!span || span.start>now+HORIZON){
+       if(reader && windowEnd<video.duration-.15 && now+12>windowEnd && performance.now()>=nextRefill){
+@@ -134,20 +135,27 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+       }
+       return;
+     }
+-    active={id:++id,span};index++;scheduledThrough=span.end;
++    index++;scheduledThrough=span.end;
+     const first=Math.max(0,Math.round((span.start-offset-.10)*RATE)),last=Math.min(data.length,Math.round((span.end-offset+.12)*RATE));
+-    const current=active,gen=epoch;
++    const current=active={id:++id,span,audioStart:offset+first/RATE,sampleCount:last-first};
++    const gen=epoch;
+     void encode(data.subarray(first,last),abort.signal).then(pcm=>{
+-      if(!ended && current===active && gen===epoch)port.postMessage({type:'pcm',id:current.id,epoch:gen,pcm});
++      if(!ended && current===active && gen===epoch)port.postMessage({type:'pcm',id:current.id,epoch:gen,pcm,timing:true});
+     }).catch(()=>{if(!ended && current===active)fail('Could not send audio to the speech host.');});
+   }
+   port.onMessage.addListener(raw=>{
+     if((raw as {type?:string}).type==='stop'){stop();return;}
+     const reply=raw as Reply;
+     if(!valid() || !active || reply.epoch!==epoch || reply.id!==active.id)return;
+-    const span=active.span;active=null;
++    const request=active;active=null;
+     if(reply.error){fail(reply.error);return;}
+-    if(reply.text && video.currentTime<=span.start)pages?.add(reply.text,span.start,span.end);
++    const now=video.currentTime;
++    for(const cue of timedCues(reply.segments,request.audioStart,request.sampleCount,now)){
++      pages?.add(cue.text,cue.start,cue.end);
++    }
++    if(reply.segments===undefined && reply.text && now<=request.span.start){
++      pages?.add(reply.text,request.span.start,request.span.end);
++    }
+     tick();
+   });
+   port.onDisconnect.addListener(()=>{if(!ended)fail('Local speech host disconnected.');});
+diff --git a/src/content/timed-cues.ts b/src/content/timed-cues.ts
+new file mode 100644
+index 0000000..f4b5c48
+--- /dev/null
++++ b/src/content/timed-cues.ts
+@@ -0,0 +1,23 @@
++interface TimedCue {
++  text: string;
++  start: number;
++  end: number;
++}
++
++const SAMPLE_RATE = 16_000;
++
++/** Convert the native speech detector's sample offsets into the video's media clock. */
++export function timedCues(segments: unknown, audioStart: number, sampleCount: number, now: number): TimedCue[] {
++  if (!Array.isArray(segments) || segments.length > 8) return [];
++  const cues: TimedCue[] = [];
++  for (const segment of segments) {
++    if (!segment || typeof segment !== 'object') continue;
++    const { text, startSample, endSample } = segment;
++    if (typeof text !== 'string' || !text.trim() ||
++        !Number.isSafeInteger(startSample) || !Number.isSafeInteger(endSample) ||
++        startSample < 0 || endSample <= startSample || endSample > sampleCount) continue;
++    const start = audioStart + startSample / SAMPLE_RATE;
++    if (start >= now) cues.push({ text, start, end: audioStart + endSample / SAMPLE_RATE });
++  }
++  return cues.sort((a, b) => a.start - b.start);
++}
+diff --git a/test/unit/timed-captions.test.ts b/test/unit/timed-captions.test.ts
+new file mode 100644
+index 0000000..5489660
+--- /dev/null
++++ b/test/unit/timed-captions.test.ts
+@@ -0,0 +1,20 @@
++import { test } from 'node:test';
++import { strict as assert } from 'node:assert';
++import { timedCues } from '../../src/content/timed-cues.ts';
++
++test('places the line at voiced speech time even with noise before it',()=>{
++  const result=timedCues([{ text:'Actual words',startSample:35200,endSample:80000 }],21.1,96000,22);
++  assert.deepEqual(result,[{ text:'Actual words',start:23.3,end:26.1 }]);
++});
++
++test('rejects late and invalid model times, and orders the remaining phrases',()=>{
++  const r=timedCues([
++    {text:'later',startSample:64000,endSample:80000},
++    {text:'outside',startSample:65000,endSample:97000},
++    {text:'negative',startSample:-5,endSample:7000},
++    {text:'early',startSample:16000,endSample:25000},
++    {text:'first',startSample:48000,endSample:58000}
++  ],10,96000,12.5);
++  assert.deepEqual(r.map(c=>c.text),['first','later']);
++  assert.deepEqual(timedCues(null,10,96000,9),[]);
++});

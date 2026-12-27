@@ -1,0 +1,421 @@
+diff --git a/extension/manifest.json b/extension/manifest.json
+index e652f93..0244af0 100644
+--- a/extension/manifest.json
++++ b/extension/manifest.json
+@@ -1,7 +1,7 @@
+ {
+   "manifest_version": 3,
+   "name": "Claw Video Quality",
+-  "version": "1.4.10",
++  "version": "1.4.11",
+   "description": "Hardware-accelerated denoising and upscaling for Firefox on the Claw.",
+   "default_locale": "en",
+   "icons": {
+@@ -86,7 +86,7 @@
+       "suggested_key": {
+         "default": "Alt+Shift+Z"
+       },
+-      "description": "Prepare ahead subtitles for a clear video (pause briefly to prepare)"
++      "description": "Prepare ahead subtitles for a clear video"
+     },
+     "arm-iframe-audio": {
+       "suggested_key": {
+diff --git a/package-lock.json b/package-lock.json
+index 3cc17e3..bc2e768 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.10",
++  "version": "1.4.11",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "claw-video-quality",
+-      "version": "1.4.10",
++      "version": "1.4.11",
+       "license": "MIT",
+       "devDependencies": {
+         "@types/firefox-webext-browser": "^143.0.1",
+diff --git a/package.json b/package.json
+index 8e9eae7..c79d722 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.10",
++  "version": "1.4.11",
+   "private": true,
+   "type": "module",
+   "description": "Real-time upscaling of HTML5 videos in Firefox with FSRCNNX and Anime4K on WebGL2",
+diff --git a/src/background/captions.ts b/src/background/captions.ts
+index 9ebb9a3..1afc974 100644
+--- a/src/background/captions.ts
++++ b/src/background/captions.ts
+@@ -49,7 +49,6 @@ export async function activateCaptions(tabId:number, text?:string,startAhead=fal
+       await browser.scripting.unregisterContentScripts({ids:[id]}).catch(()=>{});
+       await browser.scripting.registerContentScripts([{id,matches:[u.protocol+'//'+u.hostname+'/*'],allFrames:true,runAt:'document_start',js:['mse-early.js'],persistAcrossSessions:false}]);
+       grants.set(tabId,{top:new URL(tab.url).origin,page:tab.url,frame:target.origin,id});
+-      await browser.tabs.sendMessage(tabId,{type:'mse-notice',text:'Iframe audio armed for '+u.host+'. Reload to observe new audio, then use Alt+Shift+Z.'},{frameId:target.frameId});
+       return 'Iframe audio armed.';
+     }
+     if(startAhead){
+@@ -57,7 +56,11 @@ export async function activateCaptions(tabId:number, text?:string,startAhead=fal
+       const page=browser.tabs.connect(tabId,{name:'claw-vod-ahead',frameId:target.frameId});
+       let native:browser.runtime.Port|null=null, closed=false;
+       function close(){if(closed)return;closed=true;queue.close();aheadSessions.delete(tabId);native?.disconnect();page.disconnect();}
+-      aheadSessions.set(tabId,close);
++      aheadSessions.set(tabId,()=>{
++        if(closed)return;
++        try{page.postMessage({type:'stop'});}catch{close();return;}
++        setTimeout(close,500);
++      });
+       page.onDisconnect.addListener(close);
+       const queue=new SpeechQueue(request=>{
+         if(!native){
+diff --git a/src/content/ahead.ts b/src/content/ahead.ts
+index 88483b4..8df5340 100644
+--- a/src/content/ahead.ts
++++ b/src/content/ahead.ts
+@@ -6,34 +6,47 @@ type Span = { start:number; end:number };
+ type Reply = { epoch:number; id:number; text?:string; error?:string };
+ 
+ /** Steady broadband noise and constant tones can cross the amplitude threshold without speech. */
+-function varyingEnergy(samples:Float32Array,first:number,end:number):boolean {
+-  const values:number[]=[];
+-  for(let i=first;i+320<=end;i+=320){
+-    let energy=0;for(let j=i;j<i+320;j++)energy+=samples[j]*samples[j];
+-    values.push(energy);
+-  }
+-  if(values.length<6)return false;
+-  values.sort((a,b)=>a-b);
+-  return values[Math.floor(values.length*.85)]>1.8*values[Math.floor(values.length*.15)];
+-}
+-function speech(samples:Float32Array):Span[] {
+-  const spans:Span[]=[];
+-  let first=-1,last=-1;
+-  for(let i=0;i<samples.length;i+=320) {
++async function speech(samples:Float32Array,signal:AbortSignal):Promise<Span[]> {
++  const spans:Span[]=[], energies:number[]=[];
++  let first=-1,last=-1,deadline=performance.now()+3;
++  const length=samples.length;
++  for(let i=0;i<length;i+=320) {
++    if(i%10240===0 && performance.now()>=deadline){
++      await new Promise(resolve=>setTimeout(resolve,0));
++      if(signal.aborted)return [];
++      deadline=performance.now()+3;
++    }
++    const end=Math.min(i+320,length);
+     let energy=0;
+-    for(let j=i;j<Math.min(i+320,samples.length);j++)energy+=samples[j]*samples[j];
++    for(let j=i;j<end;j++){const v=samples[j];energy+=v*v;}
+     if(energy/320>0.000075){if(first<0)first=i;last=i+320;}
+-    if(first>=0 && (i-last>=6400 || i-first>=RATE*9 || i+320>=samples.length)){
+-      if(last-first>=1920 && varyingEnergy(samples,first,Math.min(last,samples.length)))spans.push({start:first/RATE,end:Math.min(last,samples.length)/RATE});
+-      first=-1;
++    if(first>=0 && end-i===320)energies.push(energy);
++    if(first>=0 && (i-last>=6400 || i-first>=RATE*9 || i+320>=length)){
++      const n=Math.floor((Math.min(last,length)-first)/320);
++      if(last-first>=1920 && n>=6){
++        const values=energies.slice(0,n).sort((a,b)=>a-b);
++        if(values[Math.floor(n*.85)]>1.8*values[Math.floor(n*.15)])
++          spans.push({start:first/RATE,end:Math.min(last,length)/RATE});
++      }
++      first=-1;energies.length=0;
+     }
+   }
+   return spans;
+ }
+ 
+-function encode(samples:Float32Array):string {
++async function encode(samples:Float32Array,signal:AbortSignal):Promise<string> {
+   const bytes=new Uint8Array(samples.length*2), dv=new DataView(bytes.buffer);
+-  for(let i=0;i<samples.length;i++)dv.setInt16(i*2,Math.round(Math.max(-1,Math.min(1,samples[i]))*32767),true);
++  let deadline=performance.now()+3;
++  for(let at=0;at<samples.length;at+=8192){
++    if(performance.now()>=deadline){
++      await new Promise(resolve=>setTimeout(resolve,0));if(signal.aborted)return '';
++      deadline=performance.now()+3;
++    }
++    const end=Math.min(at+8192,samples.length);
++    for(let i=at;i<end;i++)dv.setInt16(i*2,Math.round(Math.max(-1,Math.min(1,samples[i]))*32767),true);
++  }
++  const native=bytes as Uint8Array & {toBase64?:()=>string};
++  if(native.toBase64)return native.toBase64();
+   let str='';for(let i=0;i<bytes.length;i+=8192)str+=String.fromCharCode(...bytes.subarray(i,i+8192));
+   return btoa(str);
+ }
+@@ -62,39 +75,45 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+   const url=video.currentSrc,abort=new AbortController();
+   const mseValid=(globalThis as typeof globalThis & {clawMseValid?:(v:HTMLVideoElement)=>boolean}).clawMseValid;
+   const valid=()=>!abort.signal.aborted && video.isConnected && video.currentSrc===url && !video.mediaKeys && (!url.startsWith('blob:') || mseValid?.(video)===true);
+-  let epoch=0,id=0,ended=false,held=false,timer=0,timeout=0,seekTimeout=0,seekPriming=false,primed=false,announced=false;
++  let epoch=0,id=0,ended=false,timer=0,timeout=0;
+   let data:Float32Array,spans:Span[]=[],index=0,pages:GeneratedCaptionPages|null=null,active:{id:number;span:Span}|null=null;
+   const mse=url.startsWith('blob:')?(globalThis as typeof globalThis & {clawMseReader?:(v:HTMLVideoElement)=>Awaited<ReturnType<typeof openClearHls>>}).clawMseReader:undefined;
+   const master=/\.m3u8(?:[?#]|$)/i.test(url)?url:null;
++  let scanned:{buffer:ArrayBufferLike;byteOffset:number;length:number;start:number;spans:Span[]}|undefined;
+   let reader:Awaited<ReturnType<typeof openClearHls>>|null=null, offset=0, windowEnd=0, scheduledThrough=-1;
+-  let nextRefill=0,loading=false, requestAbort:AbortController|null=null;
++  let nextRefill=0,waitingForAudio=false,retryDelay=250,loading=false, requestAbort:AbortController|null=null;
+   async function loadWindow(pos:number){
+     const gen=epoch, req=new AbortController();requestAbort?.abort();requestAbort=req;loading=true;
+     try {
+       const w=await reader!(pos,HORIZON,req.signal);
+       if(req.signal.aborted || gen!==epoch || !valid())return;
+-      data=w.pcm;offset=w.start;windowEnd=w.end;
+-      spans=speech(data).map(s=>({start:s.start+offset,end:s.end+offset})).filter(s=>
++      waitingForAudio=false;retryDelay=250;data=w.pcm;offset=w.start;windowEnd=w.end;
++      if(!scanned || scanned.buffer!==data.buffer || scanned.byteOffset!==data.byteOffset || scanned.length!==data.length || scanned.start!==offset){
++        const found=await speech(data,req.signal);
++        if(req.signal.aborted || gen!==epoch || !valid())return;
++        scanned={buffer:data.buffer,byteOffset:data.byteOffset,length:data.length,start:offset,spans:found};
++      }
++      spans=scanned.spans.map(s=>({start:s.start+offset,end:s.end+offset})).filter(s=>
+         s.end>pos && s.start>=scheduledThrough-.02 && (s.end<windowEnd-.4 || windowEnd>=video.duration-.15));
+       index=0;
+-    } catch(e){if(!req.signal.aborted && gen===epoch)fail(e instanceof Error?e.message:'Could not read the audio window.');}
++    } catch(e){
++      if(!req.signal.aborted && gen===epoch){
++        if(mse && e instanceof Error && e.name==='ClawAudioPending'){
++          spans=[];index=0;waitingForAudio=true;nextRefill=performance.now()+retryDelay;
++          retryDelay=Math.min(retryDelay*2,2000);
++        }else fail(e instanceof Error?e.message:'Could not read the audio window.');
++      }
++    }
+     finally{if(requestAbort===req){loading=false;requestAbort=null;}}
+   }
+-  function resume(){clearTimeout(seekTimeout);seekPriming=false;if(held){held=false;void video.play().catch(()=>{});}}
+-  function stop(){if(ended)return;ended=true;requestAbort?.abort();abort.abort();clearInterval(timer);clearTimeout(timeout);clearTimeout(seekTimeout);
+-    video.removeEventListener('seeking',seek);video.removeEventListener('loadstart',stop);video.removeEventListener('encrypted',stop);video.removeEventListener('play',unhold);window.removeEventListener('pagehide',stop);
+-    pages?.dispose();port.disconnect();stopTrack();if(video.currentSrc===url)resume();}
++  function stop(){if(ended)return;ended=true;requestAbort?.abort();abort.abort();clearInterval(timer);clearTimeout(timeout);
++    scanned=undefined;
++    video.removeEventListener('seeking',seek);video.removeEventListener('loadstart',stop);video.removeEventListener('encrypted',stop);window.removeEventListener('pagehide',stop);
++    pages?.dispose();port.disconnect();stopTrack();}
+   function fail(msg:string){stop();notice(msg);}
+-  function unhold(){held=false;}
+-  function seek(event?:Event){
+-    epoch++;active=null;primed=false;
++  function seek(){
++    epoch++;active=null;waitingForAudio=false;retryDelay=250;
+     port.postMessage({type:'cancel',epoch});
+-    if(event && pages && (!video.paused || held)){
+-      clearTimeout(seekTimeout);
+-      seekPriming=true;
+-      if(!video.paused){video.pause();held=true;}
+-      seekTimeout=window.setTimeout(resume,3000);
+-    }
+     pages?.clear();
+     scheduledThrough=-1;nextRefill=0;
+     if(reader){windowEnd=0;void loadWindow(video.currentTime).then(tick);return;}
+@@ -103,13 +122,13 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+   }
+   function tick(){
+     if(!valid()){stop();return;}
+-    if(!data || !pages || active || loading)return;
++    if(!pages || active || loading)return;
++    if(waitingForAudio){if(performance.now()>=nextRefill)void loadWindow(video.currentTime).then(tick);return;}
++    if(!data)return;
+     const now=video.currentTime;
+-    while(index<spans.length && spans[index].end<=now)index++;
++    while(index<spans.length && spans[index].start<now)index++;
+     const span=spans[index];
+-    if(seekPriming && (!span || span.start>now+2.5))resume();
+     if(!span || span.start>now+HORIZON){
+-      primed=true;resume();
+       if(reader && windowEnd<video.duration-.15 && now+12>windowEnd && performance.now()>=nextRefill){
+         nextRefill=performance.now()+800;
+         void loadWindow(now).then(tick);
+@@ -118,35 +137,37 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+     }
+     active={id:++id,span};index++;scheduledThrough=span.end;
+     const first=Math.max(0,Math.round((span.start-offset-.10)*RATE)),last=Math.min(data.length,Math.round((span.end-offset+.12)*RATE));
+-    port.postMessage({type:'pcm',id,epoch,pcm:encode(data.subarray(first,last))});
++    const current=active,gen=epoch;
++    void encode(data.subarray(first,last),abort.signal).then(pcm=>{
++      if(!ended && current===active && gen===epoch)port.postMessage({type:'pcm',id:current.id,epoch:gen,pcm});
++    }).catch(()=>{if(!ended && current===active)fail('Could not send audio to the speech host.');});
+   }
+   port.onMessage.addListener(raw=>{
++    if((raw as {type?:string}).type==='stop'){stop();return;}
+     const reply=raw as Reply;
+     if(!valid() || !active || reply.epoch!==epoch || reply.id!==active.id)return;
+     const span=active.span;active=null;
+     if(reply.error){fail(reply.error);return;}
+-    if(reply.text && pages?.add(reply.text,span.start,span.end)){
+-      if(!announced){announced=true;notice('Generated English subtitles ready. If live captions are on, switch them off with LB.');}
+-    }
+-    if(!primed){primed=true;clearTimeout(timeout);resume();}tick();
++    if(reply.text && video.currentTime<=span.start)pages?.add(reply.text,span.start,span.end);
++    tick();
+   });
+   port.onDisconnect.addListener(()=>{if(!ended)fail('Local speech host disconnected.');});
+   (async()=>{
+     if((!/^https?:/.test(url) && !mse) || video.mediaKeys || !(video.duration>0 && Number.isFinite(video.duration) && (mse || master || video.duration<=MAX_SECONDS)))throw Error('Requires a clear, explicitly identified static HLS master or a short direct video.');
+     if(Array.from(video.textTracks).some(t=>t.mode==='showing' && ['subtitles','captions'].includes(t.kind)))throw Error('A timed subtitle track is already showing.');
+     video.addEventListener('loadstart',stop);video.addEventListener('encrypted',stop);window.addEventListener('pagehide',stop);
+-    video.addEventListener('play',unhold);video.addEventListener('seeking',seek);
+-    timeout=window.setTimeout(()=>{if(!primed)fail('Startup timed out.');},30000);
++    video.addEventListener('seeking',seek);
++    timeout=window.setTimeout(()=>fail('Startup timed out.'),30000);
+     if(mse || master) {
+       reader=mse?mse(video):await openClearHls(master!,video.duration,abort.signal);
+       await loadWindow(video.currentTime);
+     }else{
+       data=await decode(url,abort.signal,video.duration);
+-      spans=speech(data);
++      spans=await speech(data,abort.signal);
+       if(!spans.length)throw Error('No speech-like intervals found in this file.');
+     }
+     if(!valid())return;
+-    if(!video.paused){video.pause();held=true;}
++    clearTimeout(timeout);
+     pages=new GeneratedCaptionPages(video,begin());timer=window.setInterval(tick,200);if(reader)tick();else seek();
+   })().catch(e=>{if(!ended)fail(e instanceof Error?e.message:'Could not prepare subtitles.');});
+   return stop;
+diff --git a/src/content/controller.ts b/src/content/controller.ts
+index 76ef839..b3825a8 100644
+--- a/src/content/controller.ts
++++ b/src/content/controller.ts
+@@ -82,9 +82,10 @@ export class Controller {
+   async confirmVod(id:number){
+     const session=[...this.sessions.values()].find(s=>s.id===id && s.video.isConnected && isOnDemand(s.video));
+     if(!session)return 'The selected video changed.';
+-    const confirm=(globalThis as typeof globalThis & {clawConfirmMse?:(v:HTMLVideoElement)=>Promise<string>}).clawConfirmMse;
+-    const text=confirm?await confirm(session.video):'Arm the iframe audio origin and reload first.';
+-    session.captions.notify(text);return text;
++    const confirm=(globalThis as typeof globalThis & {clawConfirmMse?:(v:HTMLVideoElement)=>Promise<{ok:boolean;text:string}>}).clawConfirmMse;
++    const result=confirm?await confirm(session.video):{ok:false,text:'Arm the iframe audio origin and reload first.'};
++    if(!result.ok)session.captions.notify(result.text);
++    return result.text;
+   }
+ 
+   aheadSession(id:number,port:browser.runtime.Port){
+diff --git a/src/content/main.ts b/src/content/main.ts
+index 6f2c068..9c3fb43 100644
+--- a/src/content/main.ts
++++ b/src/content/main.ts
+@@ -15,7 +15,6 @@ function apply(): void {
+ 
+ browser.runtime.onMessage.addListener((message: Message) => {
+   if(message?.type==='confirm-vod' && message.documentKey===documentKey)return controller.confirmVod(message.session);
+-  if(message?.type==='mse-notice'){const status=document.createElement('div');status.setAttribute('role','status');status.textContent=message.text;status.style.cssText='position:fixed;bottom:15%;left:5%;z-index:2147483647;background:black;color:white;padding:.5em';document.body?.append(status);setTimeout(()=>status.remove(),4200);return Promise.resolve(true);}
+   if (message?.type==='caption-query') {
+     const offer=controller.captionTarget();
+     if(offer)return browser.runtime.sendMessage({type:'caption-offer',request:message.request,documentKey,...offer} satisfies Message).then(()=>true);
+diff --git a/src/content/mse-early.ts b/src/content/mse-early.ts
+index 51b2bf4..c0ad90b 100644
+--- a/src/content/mse-early.ts
++++ b/src/content/mse-early.ts
+@@ -14,6 +14,7 @@ function invalidateWindow(a:AudioState,lo:number,hi:number){
+   const w=a.window;
+   if(w && hi>Math.max(w.start,w.video.currentTime)+.0001 && lo<w.end-.0001)a.revision++;
+ }
++function pendingAudio(){const e=Error('Waiting for upcoming audio.');e.name='ClawAudioPending';return e;}
+ function block(s:SourceState){s.blocked=true;s.audio=undefined;}
+ const undo:(()=>void)[]=[];
+ function wrap(obj:object,name:string,fn:(old:Function,self:unknown,args:unknown[])=>unknown){
+@@ -125,12 +126,12 @@ function install(){
+     title=undefined;
+     const m=byUrl.get(video.currentSrc),s=m && owners.get(m),duration=video.duration,route=location.href;
+     if(!granted || !m || !s || s.blocked || !s.audio?.init || !corroborated(video,m) || !fullTimeline(video))
+-      return 'Cannot confirm a stable full-length seekable timeline with one clear audio source.';
++      return {ok:false,text:'Cannot confirm a stable full-length seekable timeline with one clear audio source.'};
+     await new Promise(resolve=>setTimeout(resolve,900));
+     if(!granted || route!==location.href || byUrl.get(video.currentSrc)!==m || s.blocked ||
+         !corroborated(video,m) || !fullTimeline(video) || Math.abs(duration-video.duration)>.15)
+-      return 'The source or timeline changed during confirmation.';
+-    title={video,media:m,duration,route};return 'Confirmed this video is prerecorded. Alt+Shift+Z starts generated subtitles.';
++      return {ok:false,text:'The source or timeline changed during confirmation.'};
++    title={video,media:m,duration,route};return {ok:true,text:'Confirmed this video is prerecorded.'};
+   };
+   let reading:{video:HTMLVideoElement;audio:AudioState;revision:number}|undefined;
+   const api=(video:HTMLVideoElement)=>{
+@@ -139,26 +140,60 @@ function install(){
+     if(!s?.audio?.init || s.blocked)throw Error('The playing source has no validated clear audio initialization.');
+     if(!supported(video))throw Error('For this still-loading video, confirm it is prerecorded with Alt+Shift+K.');
+     reading={video,audio:s.audio,revision:s.audio.revision};
++    const context=new OfflineAudioContext(1,1,16000);
++    let cached:{fragments:Fragment[];pcm:Float32Array;revision:number}|undefined;
+     return async(pos:number,horizon:number,signal:AbortSignal)=>{
+       const a=s.audio;if(signal.aborted || s.blocked || !supported(video) || byUrl.get(video.currentSrc)!==m || !a?.init || video.mediaKeys)throw Error('Buffered source changed.');
+       const fs=[...a.fragments].sort((a,b)=>a.time-b.time),range=a.sb.buffered;
+       const r=Array.from({length:range.length},(_,i)=>[range.start(i),range.end(i)]).find(([start,end])=>start<=pos+.10 && end>pos);
+-      if(!r)throw Error('This position is outside the available audio buffer.');
++      if(!r)throw pendingAudio();
+       const selected=fs.filter(f=>f.time<Math.min(r[1],pos+horizon) && f.end>pos && f.time<r[1] && f.end>r[0]);
+       // Concatenate only continuous fragments with identical offset and fully retained samples.
+       for(let i=1;i<selected.length;i++){
+         if(selected[i].offset!==selected[i-1].offset || Math.abs(selected[i].time-selected[i-1].end)>.012){selected.length=i;break;}
+       }
+-      if(!selected.length || selected[0].time>pos+.1)throw Error('Audio was appended before capture or was evicted.');
+-      const parts=[a.init,...selected.map(x=>x.bytes)],all=new Uint8Array(parts.reduce((n,x)=>n+x.length,0));let at=0;
+-      for(const p of parts){all.set(p,at);at+=p.length;}
+-      const revision=a.revision;
+-      a.window={start:selected[0].time,end:selected[selected.length-1].end,video};
+-      const audio=await new OfflineAudioContext(1,1,16000).decodeAudioData(all.buffer);
+-      const start=selected[0].time,end=start+audio.duration;
+-      const expected=selected[selected.length-1].end;
+-      if(signal.aborted || s.blocked || a.revision!==revision || Math.abs(end-expected)>.13 || audio.duration>36 || audio.numberOfChannels>2)throw Error('Buffered audio timeline mismatch.');
+-      const pcm=audio.getChannelData(0).slice();if(audio.numberOfChannels===2){const right=audio.getChannelData(1);for(let i=0;i<pcm.length;i++)pcm[i]=(pcm[i]+right[i])*.5;}
++      if(!selected.length || selected[0].time>pos+.1)throw pendingAudio();
++      const revision=a.revision,start=selected[0].time,expected=selected[selected.length-1].end;
++      if(expected-start>36.13)throw Error('Buffered audio timeline mismatch.');
++      a.window={start,end:expected,video};
++      const init=a.init;
++      const decode=async(parts:Fragment[])=>{
++        const bytes=[init,...parts.map(f=>f.bytes)];
++        const all=new Uint8Array(bytes.reduce((n,x)=>n+x.length,0));
++        let at=0;for(const b of bytes){all.set(b,at);at+=b.length;}
++        const audio=await context.decodeAudioData(all.buffer);
++        if(audio.duration>36 || audio.numberOfChannels>2)throw Error('Buffered audio timeline mismatch.');
++        const pcm=audio.getChannelData(0);
++        if(audio.numberOfChannels===2){const right=audio.getChannelData(1);for(let i=0;i<pcm.length;i++)pcm[i]=(pcm[i]+right[i])*.5;}
++        return pcm;
++      };
++      // Fragment identity and source revision prevent reuse across eviction or replacement.
++      const prev=cached?.revision===revision?cached:undefined;
++      const idx=prev?.fragments.indexOf(selected[0])??-1;
++      let shared=0;
++      if(prev && idx>=0)while(shared<selected.length && prev.fragments[idx+shared]===selected[shared])shared++;
++      const samples=(seconds:number)=>Math.round(seconds*16000);
++      let pcm:Float32Array|undefined;
++      if(prev && shared===selected.length && idx===0 && selected.length===prev.fragments.length)pcm=prev.pcm;
++      else if(prev && shared && Math.abs(prev.pcm.length-samples(prev.fragments.at(-1)!.end-prev.fragments[0].time))<=1){
++        const offset=samples(start-prev.fragments[0].time);
++        const count=samples(selected[shared-1].end-start);
++        if(offset>=0 && offset+count<=prev.pcm.length && count>0){
++          const prefix=prev.pcm.subarray(offset,offset+count);
++          if(shared===selected.length)pcm=prefix;
++          else if(shared>=2){
++            // Decode the predecessor to preserve AAC filter state at the splice.
++            const preroll=selected[shared-1], suffix=await decode(selected.slice(shared-1));
++            const skip=samples(selected[shared].time-preroll.time);
++            if(skip>=0 && skip<suffix.length && Math.abs(count+suffix.length-skip-samples(expected-start))<=2048){
++              pcm=new Float32Array(count+suffix.length-skip);pcm.set(prefix);pcm.set(suffix.subarray(skip),count);
++            }
++          }
++        }
++      }
++      pcm??=await decode(selected);
++      if(signal.aborted || s.blocked || a.revision!==revision || !supported(video) || pcm.length>36*16000 || Math.abs(start+pcm.length/16000-expected)>.13)throw Error('Buffered audio timeline mismatch.');
++      cached={fragments:selected,pcm,revision};
+       const first=Math.max(0,Math.ceil((r[0]-start)*16000));
+       const last=Math.min(pcm.length,Math.floor((r[1]-start)*16000));
+       if(first>=last)throw Error('The remaining audio was evicted.');
+diff --git a/src/shared/messages.ts b/src/shared/messages.ts
+index cf16820..7a20aef 100644
+--- a/src/shared/messages.ts
++++ b/src/shared/messages.ts
+@@ -6,7 +6,6 @@ export type Message =
+   | { type: 'get-site' }
+   | {type:'mse-origin-check'}
+   | {type:'confirm-vod';session:number;documentKey:string}
+-  | {type:'mse-notice';text:string}
+   /** popup → content: state of the frame's videos. */
+   | { type: 'status' }
+   | { type: 'caption-request'; tabId:number; text?:string }

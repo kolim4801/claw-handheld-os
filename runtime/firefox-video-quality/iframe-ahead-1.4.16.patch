@@ -1,0 +1,1289 @@
+diff --git a/extension/manifest.json b/extension/manifest.json
+index fb8d3b9..57c86cc 100644
+--- a/extension/manifest.json
++++ b/extension/manifest.json
+@@ -1,7 +1,7 @@
+ {
+   "manifest_version": 3,
+   "name": "Claw Video Quality",
+-  "version": "1.4.15",
++  "version": "1.4.16",
+   "description": "Hardware-accelerated denoising and upscaling for Firefox on the Claw.",
+   "default_locale": "en",
+   "icons": {
+diff --git a/package-lock.json b/package-lock.json
+index 4661c71..e3bc2f4 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.15",
++  "version": "1.4.16",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "claw-video-quality",
+-      "version": "1.4.15",
++      "version": "1.4.16",
+       "license": "MIT",
+       "devDependencies": {
+         "@types/firefox-webext-browser": "^143.0.1",
+diff --git a/package.json b/package.json
+index 114d858..97e375a 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.15",
++  "version": "1.4.16",
+   "private": true,
+   "type": "module",
+   "description": "Real-time upscaling of HTML5 videos in Firefox with FSRCNNX and Anime4K on WebGL2",
+diff --git a/src/background/captions.ts b/src/background/captions.ts
+index ec14c3a..6b7dd73 100644
+--- a/src/background/captions.ts
++++ b/src/background/captions.ts
+@@ -112,16 +112,28 @@ export async function activateCaptions(tabId:number, text?:string,startAhead=fal
+       }
+       const active=await browser.tabs.get(tabId).then(tab=>tab.active,()=>false);
+       if(!active || !(await automaticEnabled()) || aheadSession!==session)return '';
+-      const page=browser.tabs.connect(tabId,{name:'claw-vod-ahead',frameId:target.frameId});
++      let page:browser.runtime.Port;
++      try{page=browser.tabs.connect(tabId,{name:'claw-vod-ahead',frameId:target.frameId});}
++      catch{return '';}
+       let native:browser.runtime.Port|null=null, closed=false;
+       function close(){
+         if(closed)return;
+         closed=true;
+         queue.close();
+         if(aheadSession===session)aheadSession=undefined;
+-        native?.disconnect();
+-        page.disconnect();
++        try{native?.disconnect();}catch{}
++        try{page.disconnect();}catch{}
+       }
++      const queue=new SpeechQueue(request=>{
++        if(!native){
++          const current=browser.runtime.connectNative('claw_vod_speech');native=current;
++          current.onMessage.addListener(reply=>{
++            if(!closed)try{queue.reply(reply as SpeechReply);}catch{close();}
++          });
++          current.onDisconnect.addListener(close);
++        }
++        native.postMessage(request);
++      },reply=>page.postMessage(reply),close);
+       session.stop=()=>{
+         if(closed)return;
+         if(aheadSession===session)aheadSession=undefined;
+@@ -129,26 +141,20 @@ export async function activateCaptions(tabId:number, text?:string,startAhead=fal
+         try{page.postMessage({type:'stop'});}catch{close();return;}
+         setTimeout(close,500);
+       };
+-      page.onDisconnect.addListener(close);
+-      const queue=new SpeechQueue(request=>{
+-        if(!native){
+-          const current=browser.runtime.connectNative('claw_vod_speech');native=current;
+-          current.onMessage.addListener(reply=>{if(!closed)queue.reply(reply as SpeechReply);});
+-          current.onDisconnect.addListener(close);
+-        }
+-        native.postMessage(request);
+-      },reply=>page.postMessage(reply));
+-      page.onMessage.addListener(raw=>{
+-        const msg=raw as {type?:string;pcm?:string;timing?:unknown;epoch?:number;id?:number};
+-        if(!Number.isSafeInteger(msg.epoch) || msg.epoch!<0){close();return;}
+-        if(msg.type==='cancel'){queue.cancel(msg.epoch!);return;}
+-        if(msg.type!=='pcm' || typeof msg.pcm!=='string' || msg.pcm.length>460000 || !Number.isSafeInteger(msg.id)){close();return;}
+-        if(msg.timing!==undefined && msg.timing!==true){close();return;}
+-        const request={id:msg.id!,epoch:msg.epoch!,pcm:msg.pcm};
+-        queue.enqueue(msg.timing===true ? {...request,timing:true} : request);
+-      });
+-      page.postMessage({session:target.session,documentKey:target.documentKey,automatic});
+-      return PREPARING;
++      try {
++        page.onDisconnect.addListener(close);
++        page.onMessage.addListener(raw=>{
++          const msg=raw as {type?:string;pcm?:string;timing?:unknown;epoch?:number;id?:number};
++          if(!Number.isSafeInteger(msg.epoch) || msg.epoch!<0){close();return;}
++          if(msg.type==='cancel'){queue.cancel(msg.epoch!);return;}
++          if(msg.type!=='pcm' || typeof msg.pcm!=='string' || msg.pcm.length>460000 || !Number.isSafeInteger(msg.id)){close();return;}
++          if(msg.timing!==undefined && msg.timing!==true){close();return;}
++          const request={id:msg.id!,epoch:msg.epoch!,pcm:msg.pcm};
++          queue.enqueue(msg.timing===true ? {...request,timing:true} : request);
++        });
++        page.postMessage({session:target.session,documentKey:target.documentKey,automatic});
++        return PREPARING;
++      }catch{close();return '';}
+     }
+     return await browser.tabs.sendMessage(tabId,{type:'caption-apply',documentKey:target.documentKey,session:target.session,text} satisfies Message,{frameId:target.frameId}) || 'The video changed. Try again.';
+   } finally {
+diff --git a/src/background/speech-queue.ts b/src/background/speech-queue.ts
+index c24aba1..a393cd7 100644
+--- a/src/background/speech-queue.ts
++++ b/src/background/speech-queue.ts
+@@ -1,5 +1,5 @@
+ export interface SpeechRequest { id:number; epoch:number; pcm:string; timing?:true }
+-export interface SpeechReply { id:number; epoch:number; text?:string; segments?:unknown; error?:string }
++export interface SpeechReply { id:number; epoch:number; text?:string; segments?:unknown; error?:string; superseded?:true }
+ 
+ /** A native host accepts one request at a time. Seeking invalidates its reply without
+  * unloading the model. Only the newest unsent request survives a second seek. */
+@@ -8,10 +8,13 @@ export class SpeechQueue {
+   private active:SpeechRequest|null=null;
+   private pending:SpeechRequest|null=null;
+   private closed=false;
++  private watchdog:ReturnType<typeof setTimeout>|undefined;
+   private readonly send:(request:SpeechRequest)=>void;
+   private readonly deliver:(reply:SpeechReply)=>void;
+-  constructor(send:(request:SpeechRequest)=>void,deliver:(reply:SpeechReply)=>void){
++  private readonly fail:()=>void;
++  constructor(send:(request:SpeechRequest)=>void,deliver:(reply:SpeechReply)=>void,fail:()=>void=()=>{}){
+     this.send=send;this.deliver=deliver;
++    this.fail=fail;
+   }
+   cancel(epoch:number){
+     if(!this.closed && epoch>=this.epoch){this.epoch=epoch;this.pending=null;}
+@@ -19,14 +22,29 @@ export class SpeechQueue {
+   enqueue(request:SpeechRequest){
+     if(this.closed || request.epoch!==this.epoch)return;
+     if(this.active){this.pending=request;return;}
+-    this.active=request;this.send(request);
++    this.active=request;
++    try {
++      this.send(request);
++    } catch {
++      this.active=null;
++      this.fail();
++      return;
++    }
++    this.watchdog=setTimeout(()=>{
++      this.close();
++      this.fail();
++    },95000);
+   }
+   reply(reply:SpeechReply){
+     if(this.closed || !this.active || reply.id!==this.active.id || reply.epoch!==this.active.epoch)return;
++    clearTimeout(this.watchdog);
+     this.active=null;
+-    if(reply.epoch===this.epoch)this.deliver(reply);
++    // A current cancellation still completes the page's in-flight request.
++    if(reply.epoch===this.epoch){
++      this.deliver(reply.error==='Superseded'?{id:reply.id,epoch:reply.epoch,superseded:true}:reply);
++    }
+     const next=this.pending;this.pending=null;
+     if(next)this.enqueue(next);
+   }
+-  close(){this.closed=true;this.active=null;this.pending=null;}
++  close(){clearTimeout(this.watchdog);this.closed=true;this.active=null;this.pending=null;}
+ }
+diff --git a/src/content/ahead.ts b/src/content/ahead.ts
+index eb6b3ac..b8dba7d 100644
+--- a/src/content/ahead.ts
++++ b/src/content/ahead.ts
+@@ -1,11 +1,16 @@
+ import { monoPcm } from './mono-pcm';
+-import { timedCues } from './timed-cues';
++import { pruneExpiredCues, timedCues } from './timed-cues';
+ import {openClearHls} from './clear-hls';
+ import { GeneratedCaptionPages } from './caption-pages';
+ /** A deliberately bounded path for finite, direct files Firefox can read with page-origin CORS. */
+ const RATE = 16000, HORIZON = 16, MAX_SIZE = 24 * 1024 * 1024, MAX_SECONDS = 180;
+ type Span = { start:number; end:number };
+-type Reply = { epoch:number; id:number; text?:string; segments?:unknown; error?:string };
++type Reply = { epoch:number; id:number; text?:string; segments?:unknown; error?:string; superseded?:true };
++const recoverableErrors=new Set([
++  'Local speech inference failed.', 'Startup timed out.', 'Local speech host disconnected.',
++  'Buffered source changed.', 'Buffered audio timeline mismatch.', 'The remaining audio was evicted.',
++  'Unreadable HLS resource.', 'Audio fragment timeline mismatch.',
++]);
+ 
+ /** Steady broadband noise and constant tones can cross the amplitude threshold without speech. */
+ async function speech(samples:Float32Array,signal:AbortSignal):Promise<Span[]> {
+@@ -71,13 +76,17 @@ async function decode(url:string,signal:AbortSignal,duration:number):Promise<Flo
+   return monoPcm(audio);
+ }
+ 
+-export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=>TextTrack,stopTrack:()=>void,notice:(s:string)=>void,automatic=false):()=>void{
++export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=>TextTrack,stopTrack:(retry:boolean)=>void,
++  notice:(s:string,recoverable:boolean)=>void,automatic=false,cueAdded?:()=>void):()=>void{
+   const url=video.currentSrc,abort=new AbortController();
+   const mseValid=(globalThis as typeof globalThis & {clawMseValid?:(v:HTMLVideoElement)=>boolean}).clawMseValid;
+   const valid=()=>!abort.signal.aborted && video.isConnected && video.currentSrc===url && !video.mediaKeys && (!url.startsWith('blob:') || mseValid?.(video)===true);
+   let epoch=0,id=0,ended=false,timer=0,timeout=0;
++  let track:TextTrack|null=null,nextPrune=30;
+   let data:Float32Array,spans:Span[]=[],index=0,pages:GeneratedCaptionPages|null=null,active:{id:number;span:Span;audioStart:number;sampleCount:number}|null=null;
+   const mse=url.startsWith('blob:')?(globalThis as typeof globalThis & {clawMseReader?:(v:HTMLVideoElement)=>Awaited<ReturnType<typeof openClearHls>>}).clawMseReader:undefined;
++  const mseRevision=mse?(globalThis as typeof globalThis & {clawMseRevision?:(v:HTMLVideoElement)=>number}).clawMseRevision:undefined;
++  let lastRevision=mseRevision?.(video) ?? -1;
+   const master=/\.m3u8(?:[?#]|$)/i.test(url)?url:null;
+   let scanned:{buffer:ArrayBufferLike;byteOffset:number;length:number;start:number;spans:Span[]}|undefined;
+   let reader:Awaited<ReturnType<typeof openClearHls>>|null=null, offset=0, windowEnd=0, scheduledThrough=-1;
+@@ -99,33 +108,58 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+     } catch(e){
+       if(!req.signal.aborted && gen===epoch){
+         if(mse && e instanceof Error && e.name==='ClawAudioPending'){
++          if(e.message==='Buffered audio updated.'){
++            scanned=undefined;pages?.clear();
++          }
+           spans=[];index=0;waitingForAudio=true;nextRefill=performance.now()+retryDelay;
+           retryDelay=Math.min(retryDelay*2,2000);
+-        }else fail(e instanceof Error?e.message:'Could not read the audio window.');
++        }else fail(e instanceof Error?e.message:'Could not read the audio window.',!!master && e instanceof TypeError);
+       }
+     }
+     finally{if(requestAbort===req){loading=false;requestAbort=null;}}
+   }
+-  function stop(){if(ended)return;ended=true;requestAbort?.abort();abort.abort();clearInterval(timer);clearTimeout(timeout);
++  function stop(retry:boolean){if(ended)return;ended=true;requestAbort?.abort();abort.abort();clearInterval(timer);clearTimeout(timeout);
+     scanned=undefined;
+-    video.removeEventListener('seeking',seek);video.removeEventListener('loadstart',stop);video.removeEventListener('encrypted',stop);window.removeEventListener('pagehide',stop);
+-    pages?.dispose();port.disconnect();stopTrack();}
+-  function fail(msg:string){stop();notice(msg);}
++    video.removeEventListener('seeking',seek);video.removeEventListener('loadstart',cleanStop);video.removeEventListener('encrypted',cleanStop);window.removeEventListener('pagehide',cleanStop);
++    pages?.dispose();
++    try{port.disconnect();}finally{stopTrack(retry);}
++  }
++  function cleanStop(){stop(true);}
++  function fail(msg:string,transient=false){
++    if(ended)return;
++    stop(false);notice(msg,transient || recoverableErrors.has(msg));
++  }
+   function seek(){
+     epoch++;active=null;waitingForAudio=false;retryDelay=250;
+-    port.postMessage({type:'cancel',epoch});
++    try{port.postMessage({type:'cancel',epoch});}
++    catch{fail('Local speech host disconnected.');return;}
+     pages?.clear();
++    nextPrune=30;
+     scheduledThrough=-1;nextRefill=0;
+     if(reader){windowEnd=0;void loadWindow(video.currentTime).then(tick);return;}
+     index=spans.findIndex(s=>s.end>video.currentTime);if(index<0)index=spans.length;
+     tick();
+   }
++  function refreshAudio():boolean {
++    const revision=mseRevision?.(video) ?? -1;
++    if(revision<0 || revision===lastRevision)return false;
++    if(waitingForAudio && performance.now()<nextRefill)return true;
++    lastRevision=revision;
++    scanned=undefined;
++    seek();
++    return true;
++  }
+   function tick(){
+-    if(!valid()){stop();return;}
++    if(!valid()){cleanStop();return;}
++    if(reader && refreshAudio())return;
++    const now=video.currentTime;
++    if(track && now>=nextPrune){
++      pruneExpiredCues(track,now);
++      nextPrune=now+1;
++    }
+     if(!pages || active || loading)return;
+     if(waitingForAudio){if(performance.now()>=nextRefill)void loadWindow(video.currentTime).then(tick);return;}
+     if(!data)return;
+-    const now=video.currentTime;
+     while(index<spans.length && spans[index].end<=now)index++;
+     const span=spans[index];
+     if(!span || span.start>now+HORIZON){
+@@ -135,26 +169,29 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+       }
+       return;
+     }
+-    index++;scheduledThrough=span.end;
++    index++;
+     const first=Math.max(0,Math.round((span.start-offset-.10)*RATE)),last=Math.min(data.length,Math.round((span.end-offset+.12)*RATE));
+     const current=active={id:++id,span,audioStart:offset+first/RATE,sampleCount:last-first};
+     const gen=epoch;
+     void encode(data.subarray(first,last),abort.signal).then(pcm=>{
+       if(!ended && current===active && gen===epoch)port.postMessage({type:'pcm',id:current.id,epoch:gen,pcm,timing:true});
+-    }).catch(()=>{if(!ended && current===active)fail('Could not send audio to the speech host.');});
++    }).catch(()=>{if(!ended && current===active)fail('Could not send audio to the speech host.',true);});
+   }
+   port.onMessage.addListener(raw=>{
+-    if((raw as {type?:string}).type==='stop'){stop();return;}
++    if((raw as {type?:string}).type==='stop'){cleanStop();return;}
+     const reply=raw as Reply;
+     if(!valid() || !active || reply.epoch!==epoch || reply.id!==active.id)return;
++    if(refreshAudio())return;
+     const request=active;active=null;
+     if(reply.error){fail(reply.error);return;}
++    if(reply.superseded){index--;return;}
++    scheduledThrough=Math.max(scheduledThrough,request.span.end);
+     const now=video.currentTime;
+     for(const cue of timedCues(reply.segments,request.audioStart,request.sampleCount,now)){
+-      pages?.add(cue.text,cue.start,cue.end);
++      if(pages?.add(cue.text,cue.start,cue.end))cueAdded?.();
+     }
+-    if(reply.segments===undefined && reply.text && now<=request.span.start){
+-      pages?.add(reply.text,request.span.start,request.span.end);
++    if(reply.segments===undefined && reply.text && request.span.end>now+.15){
++      if(pages?.add(reply.text,request.span.start,request.span.end))cueAdded?.();
+     }
+     tick();
+   });
+@@ -162,7 +199,7 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+   (async()=>{
+     if((!/^https?:/.test(url) && !mse) || video.mediaKeys || !(video.duration>0 && Number.isFinite(video.duration) && (mse || master || video.duration<=MAX_SECONDS)))throw Error('Requires a clear, explicitly identified static HLS master or a short direct video.');
+     if(!automatic && Array.from(video.textTracks).some(t=>t.mode==='showing' && ['subtitles','captions'].includes(t.kind)))throw Error('A timed subtitle track is already showing.');
+-    video.addEventListener('loadstart',stop);video.addEventListener('encrypted',stop);window.addEventListener('pagehide',stop);
++    video.addEventListener('loadstart',cleanStop);video.addEventListener('encrypted',cleanStop);window.addEventListener('pagehide',cleanStop);
+     video.addEventListener('seeking',seek);
+     timeout=window.setTimeout(()=>fail('Startup timed out.'),30000);
+     if(mse || master) {
+@@ -173,9 +210,9 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+       spans=await speech(data,abort.signal);
+       if(!spans.length)throw Error('No speech-like intervals found in this file.');
+     }
+-    if(!valid())return;
++    if(!valid()){cleanStop();return;}
+     clearTimeout(timeout);
+-    pages=new GeneratedCaptionPages(video,begin());timer=window.setInterval(tick,200);if(reader)tick();else seek();
+-  })().catch(e=>{if(!ended)fail(e instanceof Error?e.message:'Could not prepare subtitles.');});
+-  return stop;
++    track=begin();pages=new GeneratedCaptionPages(video,track);timer=window.setInterval(tick,200);if(reader)tick();else seek();
++  })().catch(e=>{if(!ended)fail(e instanceof Error?e.message:'Could not prepare subtitles.',!!master && e instanceof TypeError);});
++  return ()=>stop(false);
+ }
+diff --git a/src/content/captions.ts b/src/content/captions.ts
+index ffff16e..10a5b8e 100644
+--- a/src/content/captions.ts
++++ b/src/content/captions.ts
+@@ -1,5 +1,5 @@
+ import { ahead } from './ahead';
+-import { automaticFile } from '../shared/automatic-captions';
++import { AutomaticCaptionRetry, automaticFile } from '../shared/automatic-captions';
+ import { readCaptionFile } from './caption-file';
+ import { providerEnglish } from './provider-captions';
+ 
+@@ -16,9 +16,11 @@ export function isOnDemand(video: HTMLVideoElement): boolean {
+ 
+ export class PlayerCaptions {
+   private stopAhead:(()=>void)|null=null;
+-  private rejectedAutomaticSource = "";
++  private readonly automaticRetry = new AutomaticCaptionRetry();
++  private automaticTimer = 0;
+   private file: HTMLTrackElement | null = null;
+   private selected: TextTrack | null = null;
++  private selectedHidden = false;
+   private generated:TextTrack|null=null;
+   private saved = new Map<TextTrack,TextTrackMode>();
+   private observed = new Set<TextTrack>();
+@@ -75,8 +77,21 @@ export class PlayerCaptions {
+       this.reset();
+       return;
+     }
+-    if (!this.selected || !isOnDemand(this.video)) { this.video.removeAttribute('data-claw-generated-captions');this.draw(''); return; }
+-    const showing = Array.from(this.video.textTracks).filter(t => caption(t) && t.mode==='showing');
++    const selected = this.selected;
++    const onDemand = selected !== null && isOnDemand(this.video);
++    const available = Array.from(this.video.textTracks);
++    if (selected && !this.generated && available.includes(selected)) {
++      if (this.canvasActive && onDemand && selected.mode === 'showing') {
++        this.selectedHidden = true;
++        selected.mode = 'hidden';
++      } else if (this.selectedHidden && (!this.canvasActive || !onDemand || selected.mode !== 'hidden')) {
++        this.selectedHidden = false;
++        if (selected.mode === 'hidden') selected.mode = 'showing';
++      }
++    }
++    if (!onDemand) { this.video.removeAttribute('data-claw-generated-captions');this.draw(''); return; }
++    const showing = available.filter(t => caption(t) && (t.mode==='showing' ||
++      (t===selected && this.selectedHidden && t.mode==='hidden')));
+     const tracks = this.generated ? this.keepGeneratedTrack(this.generated, showing) : showing;
+     this.video.toggleAttribute('data-claw-generated-captions', tracks.length===1 && tracks[0]===this.generated);
+     for (const t of this.observed) if (!tracks.includes(t)) {
+@@ -133,14 +148,15 @@ export class PlayerCaptions {
+     this.file?.remove();
+     this.file=null;
+     for (const [t,mode] of this.saved) {
+-      const expected = t===this.selected?'showing':'disabled';
++      const expected = t===this.selected?(this.selectedHidden?'hidden':'showing'):'disabled';
+       if (t.mode===expected && Array.from(this.video.textTracks).includes(t)) t.mode=mode;
+     }
+-    this.saved.clear(); this.selected=null;
++    this.saved.clear(); this.selected=null; this.selectedHidden=false;
+   }
+ 
+   private reset = () => {
+-    this.rejectedAutomaticSource = "";
++    this.automaticRetry.reset();
++    clearTimeout(this.automaticTimer);
+     this.stopAhead?.();
+     ++this.generation;
+     if(this.nextFrame!==null)this.video.cancelVideoFrameCallback(this.nextFrame);
+@@ -159,20 +175,21 @@ export class PlayerCaptions {
+     this.update();
+   }
+ 
+-  /** Show a generated cue either in the scaler overlay or in Firefox's native track. */
++  /** Show selected captions in the scaler overlay or in Firefox's native track. */
+   setCanvasActive(active: boolean): void {
+     if (active === this.canvasActive) return;
+     this.canvasActive = active;
+     if (this.generated && this.generated.mode !== 'disabled') {
+       this.generated.mode = this.generatedMode;
+-      this.update();
+     }
++    this.update();
+   }
+ 
+   automaticCandidate():boolean {
+     const video=this.video;
++    if(!this.automaticRetry.allows(video.currentSrc,performance.now()))return false;
+     if(this.stopAhead || video.paused || video.ended || video.mediaKeys || video.srcObject ||
+-       !video.currentSrc || video.currentSrc===this.rejectedAutomaticSource ||
++       !video.currentSrc ||
+        video.closest('.ad-showing') || !isOnDemand(video))return false;
+     if(!video.currentSrc.startsWith('blob:'))return automaticFile(video.currentSrc,video.duration);
+     const check=(globalThis as typeof globalThis & {clawMseAutoCandidate?:(v:HTMLVideoElement)=>boolean})
+@@ -188,19 +205,29 @@ export class PlayerCaptions {
+     return (await prepare?.(this.video))===true && this.automaticCandidate();
+   }
+ 
+-  startAhead(port:browser.runtime.Port,automatic=false){
++  startAhead(port:browser.runtime.Port,automatic=false,probeAutomatic?:()=>void){
+     if(automatic && !this.automaticCandidate()){port.disconnect();return;}
+     const source=this.video.currentSrc;
++    clearTimeout(this.automaticTimer);
+     this.stopAhead?.();
++    const retry=(delay:number)=>{
++      if(automatic && probeAutomatic)this.automaticTimer=window.setTimeout(probeAutomatic,delay);
++    };
+     this.stopAhead=ahead(this.video,port,()=>{
+       this.restore();
+       const f=document.createElement('track');
+       f.kind='subtitles';f.label='Claw ahead English';f.srclang='en';
+       this.video.append(f);this.file=f;this.generated=f.track;this.select(f.track);return f.track;
+-    },()=>{this.stopAhead=null;if(this.file?.label==='Claw ahead English')this.restore();},s=>{
+-      if(automatic)this.rejectedAutomaticSource=source;
+-      else this.notify(s);
+-    },automatic);
++    },clean=>{
++      this.stopAhead=null;
++      if(this.file?.label==='Claw ahead English')this.restore();
++      if(clean)retry(300);
++    },(message,recoverable)=>{
++      if(!automatic){this.notify(message);return;}
++      if(this.video.currentSrc!==source){retry(300);return;}
++      const delay=this.automaticRetry.failed(source,recoverable,performance.now());
++      if(delay!==undefined)retry(delay);
++    },automatic,automatic?()=>this.automaticRetry.reset(source):undefined);
+   }
+ 
+   async activate(source?: string): Promise<string> {
+diff --git a/src/content/controller.ts b/src/content/controller.ts
+index 69dce5a..1db3b17 100644
+--- a/src/content/controller.ts
++++ b/src/content/controller.ts
+@@ -14,10 +14,10 @@ const SCAN_DELAY_MS = 250;
+  */
+ const DETACH_GRACE_MS = 5000;
+ /**
+- * Periodic full scan, as a safety net: the incremental scan only looks at added nodes and can
+- * miss, for example, a shadow root created after its host was inserted.
++ * A low-frequency safety net for shadow roots attached to existing hosts. Attaching a
++ * shadow root does not produce a child-list mutation on the host.
+  */
+-const FULL_SCAN_MS = 10_000;
++const FULL_SCAN_MS = 30_000;
+ 
+ /**
+  * Finds the page's <video> elements, including inside shadow roots, and manages one
+@@ -94,10 +94,10 @@ export class Controller {
+     return session?.captions.prepareAutomatic() ?? false;
+   }
+ 
+-  aheadSession(id:number,port:browser.runtime.Port,automatic=false){
++  aheadSession(id:number,port:browser.runtime.Port,automatic=false,probeAutomatic?:()=>void){
+     const session=[...this.sessions.values()].find(s=>s.id===id && s.video.isConnected && isOnDemand(s.video));
+     if(!session){port.disconnect();return;}
+-    session.captions.startAhead(port,automatic);
++    session.captions.startAhead(port,automatic,probeAutomatic);
+   }
+ 
+   async captionAction(id:number,text?:string):Promise<string> {
+@@ -164,8 +164,9 @@ export class Controller {
+ 
+   private onMutations(records: MutationRecord[]): void {
+     for (const r of records) {
++      if (r.target.nodeType === Node.ELEMENT_NODE && (r.target as Element).hasAttribute('data-video-upscaler')) continue;
+       for (const node of r.addedNodes) {
+-        if (node.nodeType === Node.ELEMENT_NODE && !(node as HTMLElement).dataset?.videoUpscaler) {
++        if (node.nodeType === Node.ELEMENT_NODE && !(node as Element).hasAttribute('data-video-upscaler')) {
+           this.added.add(node as Element);
+         }
+       }
+diff --git a/src/content/main.ts b/src/content/main.ts
+index 780a3a4..c538a5b 100644
+--- a/src/content/main.ts
++++ b/src/content/main.ts
+@@ -10,6 +10,7 @@ let settings: Settings | null = null;
+ let host: string | null = null;
+ let automaticTimer=0;
+ let nextAutomaticProbe=0;
++let active=false;
+ 
+ function probeAutomatic(event?:Event):void {
+   if(event && event.type!=='visibilitychange' && !(event.target instanceof HTMLVideoElement))return;
+@@ -17,18 +18,23 @@ function probeAutomatic(event?:Event):void {
+       document.visibilityState!=='visible')return;
+   automaticTimer=window.setTimeout(()=>{
+     automaticTimer=0;
+-    if(!controller.captionTarget(true))return;
++    if(!active || !controller.captionTarget(true))return;
+     nextAutomaticProbe=performance.now()+2500;
+     void browser.runtime.sendMessage({type:'automatic-caption-ready'} satisfies Message).catch(()=>undefined);
+   },Math.max(300,nextAutomaticProbe-performance.now()));
+ }
++window.addEventListener('pageshow',()=>probeAutomatic());
+ 
+ for(const event of ['playing','loadeddata','durationchange','progress','visibilitychange']){
+   document.addEventListener(event,probeAutomatic,true);
+ }
+ 
+ function apply(): void {
+-  if (settings) controller.setSettings(settings, isActiveOn(settings, host));
++  if(!settings)return;
++  const wasActive=active;
++  active=isActiveOn(settings,host);
++  controller.setSettings(settings,active);
++  if(active && !wasActive)probeAutomatic();
+ }
+ 
+ browser.runtime.onMessage.addListener((message: Message) => {
+@@ -63,7 +69,6 @@ onSettingsChanged((s) => {
+   settings = loaded;
+   if (window === window.top) log('content script', host, isActiveOn(settings, host) ? 'active' : 'inactive');
+   apply();
+-  probeAutomatic();
+ })();
+ 
+ browser.runtime.onConnect.addListener(port=>{
+@@ -72,7 +77,7 @@ browser.runtime.onConnect.addListener(port=>{
+     const msg=raw as {session:number;documentKey:string;automatic?:boolean};
+     port.onMessage.removeListener(start);
+     if(msg.documentKey!==documentKey){port.disconnect();return;}
+-    controller.aheadSession(msg.session,port,msg.automatic);
++    controller.aheadSession(msg.session,port,msg.automatic,probeAutomatic);
+   };
+   port.onMessage.addListener(start);
+ });
+diff --git a/src/content/mse-early.ts b/src/content/mse-early.ts
+index 3d760fa..4cd649a 100644
+--- a/src/content/mse-early.ts
++++ b/src/content/mse-early.ts
+@@ -6,24 +6,32 @@ import {fragmentTime,fragmentDuration,scale} from './clear-hls';
+ declare function XPCNativeWrapper<T extends object>(v:T):T;
+ declare function exportFunction<T extends Function>(fn:T,scope:object):T;
+ 
+-interface AudioState {sb:SourceBuffer; init?:Uint8Array; info?:ReturnType<typeof scale>; fragments:Fragment[];total:number;revision:number;window?:{start:number;end:number;video:HTMLVideoElement}}
++interface AudioState {sb:SourceBuffer; init?:Uint8Array; info?:ReturnType<typeof scale>; fragments:Fragment[];total:number;revision:number;window?:{start:number;end:number;video:HTMLVideoElement};cancelAppend?:()=>void}
+ interface SourceState {blocked:boolean; audio?:AudioState}
+ const page=(window as unknown as {wrappedJSObject:Window & typeof globalThis}).wrappedJSObject;
+-const owners=new WeakMap<MediaSource,SourceState>(), byUrl=new Map<string,MediaSource>(), buffers=new WeakMap<SourceBuffer,SourceState>();
++const byUrl=new Map<string,MediaSource>();
++let owners=new WeakMap<MediaSource,SourceState>(), buffers=new WeakMap<SourceBuffer,SourceState>();
++let authState:'pending'|'granted'|'denied'='pending';
+ let granted=false;let captured:SourceState|undefined;
+ let automatic=false;
+ function invalidateWindow(a:AudioState,lo:number,hi:number){
+   const w=a.window;
+   if(w && hi>Math.max(w.start,w.video.currentTime)+.0001 && lo<w.end-.0001)a.revision++;
+ }
+-function pendingAudio(){const e=Error('Waiting for upcoming audio.');e.name='ClawAudioPending';return e;}
+-function block(s:SourceState){s.blocked=true;s.audio=undefined;}
++function pendingAudio(message='Waiting for upcoming audio.'){const e=Error(message);e.name='ClawAudioPending';return e;}
++function block(s:SourceState){s.blocked=true;s.audio?.cancelAppend?.();s.audio=undefined;}
+ const undo:(()=>void)[]=[];
++function teardown(){
++  authState='denied';granted=false;automatic=false;
++  if(captured)block(captured);
++  captured=undefined;byUrl.clear();owners=new WeakMap();buffers=new WeakMap();
++  for(const restore of undo.splice(0).reverse()){try{restore();}catch{}}
++}
+ function wrap(obj:object,name:string,fn:(old:Function,self:unknown,args:unknown[])=>unknown){
+   const d=Object.getOwnPropertyDescriptor(obj,name);if(!d || typeof d.value!=='function')return;
+   const old=d.value;
+   const value=exportFunction(function(this:unknown,...args:unknown[]){
+-    return granted?fn(old,this,args):Reflect.apply(old,this,args);
++    return authState==='denied'?Reflect.apply(old,this,args):fn(old,this,args);
+   },page);
+   Object.defineProperty(obj,name,{...d,value});
+   undo.push(()=>{if(Object.getOwnPropertyDescriptor(obj,name)?.value===value)Object.defineProperty(obj,name,d);});
+@@ -43,8 +51,11 @@ function install(){
+     if(value instanceof MediaSource && byUrl.size<16)byUrl.set(u,value);
+     return u;
+   });
+-  // A player can revoke the URL immediately after attaching the video. Keep its non-reusable
+-  // object URL association until the document dies, subject to the 16-entry cap.
++  wrap(page.URL,'revokeObjectURL',(old,self,args)=>{
++    if(!args.length)return Reflect.apply(old,self,args);
++    const url=`${args[0]}`, result=Reflect.apply(old,self,[url]);
++    byUrl.delete(url);return result;
++  });
+   wrap(page.MediaSource.prototype,'addSourceBuffer',(old,self,args)=>{
+     const raw=Reflect.apply(old,self,args) as SourceBuffer,sb=XPCNativeWrapper(raw),s=source(self as MediaSource);
+     if(typeof args[0]!=='string'){block(s);return raw;}
+@@ -56,8 +67,15 @@ function install(){
+   for(const name of ['setLiveSeekableRange','removeSourceBuffer'])wrap(page.MediaSource.prototype,name,(old,self,args)=>{
+     const out=Reflect.apply(old,self,args);block(source(self as MediaSource));return out;
+   });
+-  for(const name of ['changeType','abort'])wrap(page.SourceBuffer.prototype,name,(old,self,args)=>{
+-    const out=Reflect.apply(old,self,args);const s=buffers.get(XPCNativeWrapper(self as SourceBuffer));if(s && s.audio?.sb===XPCNativeWrapper(self as SourceBuffer))block(s);return out;
++  wrap(page.SourceBuffer.prototype,'changeType',(old,self,args)=>{
++    const out=Reflect.apply(old,self,args),sb=XPCNativeWrapper(self as SourceBuffer),s=buffers.get(sb);
++    if(s?.audio?.sb===sb)block(s);
++    return out;
++  });
++  wrap(page.SourceBuffer.prototype,'abort',(old,self,args)=>{
++    const out=Reflect.apply(old,self,args),sb=XPCNativeWrapper(self as SourceBuffer),a=buffers.get(sb)?.audio;
++    if(a?.sb===sb){a.revision++;a.window=undefined;}
++    return out;
+   });
+   wrap(page.SourceBuffer.prototype,'remove',(old,self,args)=>{
+     const result=Reflect.apply(old,self,args);
+@@ -74,9 +92,13 @@ function install(){
+     const result=Reflect.apply(old,self,args);
+     try {
+       const sb=XPCNativeWrapper(self as SourceBuffer),s=buffers.get(sb),a=s?.audio;
+-      if(!granted || !s || s.blocked || !a || a.sb!==sb)return result;
+-      const visible=Array.from(document.querySelectorAll('video')).filter(v=>v.isConnected && v.clientWidth>=120 && v.clientHeight>=68 && !v.hidden);
+-      if(visible.length!==1 || visible[0].mediaKeys || owners.get(byUrl.get(visible[0].currentSrc)!)!==s)return result;
++      if(!s || s.blocked || !a || a.sb!==sb)return result;
++      a.cancelAppend?.();
++      const videos=Array.from(document.querySelectorAll('video'));
++      const visible=videos.filter(v=>v.isConnected && v.clientWidth>=120 && v.clientHeight>=68 && !v.hidden);
++      if(visible.length!==1 && videos.length>1)return result;
++      const video=visible[0]??videos[0];
++      if(video?.mediaKeys || (video?.currentSrc && owners.get(byUrl.get(video.currentSrc)!)!==s))return result;
+       if(captured && captured!==s)block(captured);
+       captured=s;
+       const offset=sb.timestampOffset;
+@@ -85,21 +107,37 @@ function install(){
+       const view=ArrayBuffer.isView(input)?new Uint8Array(input.buffer,input.byteOffset,input.byteLength):new Uint8Array(input as ArrayBuffer);
+       if(!view.length || view.length>512000){block(s);return result;}
+       const copy=new Uint8Array(view.byteLength);copy.set(view);
++      const cleanup=()=>{
++        sb.removeEventListener('updatestart',start);sb.removeEventListener('updateend',done);
++        sb.removeEventListener('error',bad);sb.removeEventListener('abort',cleanup);
++        a.cancelAppend=undefined;
++      };
+       const bad=()=>block(s);
+-      sb.addEventListener('error',bad,{once:true});sb.addEventListener('abort',bad,{once:true});
+-      sb.addEventListener('updateend',()=>{
+-        sb.removeEventListener('error',bad);sb.removeEventListener('abort',bad);
+-        if(!granted || s.blocked)return;
++      const done=()=>{
++        cleanup();
++        if(authState==='denied' || s.blocked)return;
+         try{
+           if(!a.init){a.info=scale(copy);a.init=copy;return;}
++          const init=a.init;
++          if(copy.length===init.length && copy.every((byte,i)=>byte===init[i]))return;
+           if(!a.info)return;
+           const time=Math.max(0,fragmentTime(copy,a.info.scale)-a.info.priming)+offset;
+           const end=time+fragmentDuration(copy,a.info);
+           if(!Number.isFinite(time) || !Number.isFinite(end)){block(s);return;}
+           if(a.fragments.some(f=>f.end>time+.0001 && f.time<end-.0001))invalidateWindow(a,time,end);
+-          remember(a,{time,end,offset,bytes:copy},visible[0].currentTime);
++          const currentVideo=video?.isConnected ? video : document.querySelector('video');
++          if(!currentVideo?.currentSrc || owners.get(byUrl.get(currentVideo.currentSrc)!)===s)
++            remember(a,{time,end,offset,bytes:copy},currentVideo?.currentTime ?? 0);
++          else evict(a,time,end);
+         }catch{block(s);}
+-      },{once:true});
++      };
++      // Earlier aborted operations can still have events queued when this append starts.
++      const start=()=>{
++        sb.addEventListener('error',bad,{once:true});sb.addEventListener('abort',cleanup,{once:true});
++        sb.addEventListener('updateend',done,{once:true});
++      };
++      a.cancelAppend=cleanup;
++      sb.addEventListener('updatestart',start,{once:true});
+     }catch{const state=buffers.get(XPCNativeWrapper(self as SourceBuffer));if(state)block(state);}
+     return result;
+   });
+@@ -144,13 +182,11 @@ function install(){
+     if(!autoCandidate(video))return false;
+     return supported(video) || (await confirm(video)).ok;
+   };
+-  let reading:{video:HTMLVideoElement;audio:AudioState;revision:number}|undefined;
+   const api=(video:HTMLVideoElement)=>{
+     const m=byUrl.get(video.currentSrc),s=m && owners.get(m);
+     if(!m)throw Error('The playing video has no observed MediaSource association.');
+     if(!s?.audio?.init || s.blocked)throw Error('The playing source has no validated clear audio initialization.');
+     if(!supported(video))throw Error('For this still-loading video, confirm it is prerecorded with Alt+Shift+K.');
+-    reading={video,audio:s.audio,revision:s.audio.revision};
+     const context=new OfflineAudioContext(1,1,16000);
+     let cached:{fragments:Fragment[];pcm:Float32Array;revision:number}|undefined;
+     return async(pos:number,horizon:number,signal:AbortSignal)=>{
+@@ -172,7 +208,9 @@ function install(){
+         const bytes=[init,...parts.map(f=>f.bytes)];
+         const all=new Uint8Array(bytes.reduce((n,x)=>n+x.length,0));
+         let at=0;for(const b of bytes){all.set(b,at);at+=b.length;}
+-        const audio=await context.decodeAudioData(all.buffer);
++        const audio=await context.decodeAudioData(all.buffer).finally(()=>{
++          if(a.revision!==revision)throw pendingAudio('Buffered audio updated.');
++        });
+         if(audio.duration>36 || audio.numberOfChannels>2)throw Error('Buffered audio timeline mismatch.');
+         return monoPcm(audio);
+       };
+@@ -201,7 +239,9 @@ function install(){
+         }
+       }
+       pcm??=await decode(selected);
+-      if(signal.aborted || s.blocked || a.revision!==revision || !supported(video) || pcm.length>36*16000 || Math.abs(start+pcm.length/16000-expected)>.13)throw Error('Buffered audio timeline mismatch.');
++      if(signal.aborted || s.blocked || !supported(video))throw Error('Buffered source changed.');
++      if(a.revision!==revision)throw pendingAudio('Buffered audio updated.');
++      if(pcm.length>36*16000 || Math.abs(start+pcm.length/16000-expected)>.13)throw Error('Buffered audio timeline mismatch.');
+       cached={fragments:selected,pcm,revision};
+       const first=Math.max(0,Math.ceil((r[0]-start)*16000));
+       const last=Math.min(pcm.length,Math.floor((r[1]-start)*16000));
+@@ -209,16 +249,26 @@ function install(){
+       return {start:start+first/16000,end:start+last/16000,pcm:pcm.subarray(first,last)};
+     };
+   };
+-  Object.assign(globalThis,{clawMseReader:api,clawMseValid:(v:HTMLVideoElement)=>supported(v) && (!reading || reading.video!==v || reading.audio.revision===reading.revision),clawConfirmMse:confirm,
++  const revision=(v:HTMLVideoElement)=>{
++    const m=byUrl.get(v.currentSrc);
++    return (m && owners.get(m)?.audio?.revision) ?? -1;
++  };
++  return ()=>Object.assign(globalThis,{clawMseReader:api,clawMseValid:supported,clawMseRevision:revision,clawConfirmMse:confirm,
+     clawMseAutoCandidate:autoCandidate,clawMsePrepareAutomatic:prepareAutomatic});
+ }
+ const isolated = globalThis as typeof globalThis & {clawMseInitializing?: boolean};
+ if(window!==window.top && page.MediaSource && !isolated.clawMseInitializing){
+   isolated.clawMseInitializing=true;
+-  // The registration matches a hostname. The browser-owned sender URL checks the exact
+-  // origin, including port, top-level origin and tab before collecting audio bytes.
+-  void browser.runtime.sendMessage({type:'mse-origin-check'}).then(mode=>{
+-    if(mode===true || mode==='automatic'){granted=true;automatic=mode==='automatic';install();}
+-  }).catch(()=>undefined);
+-  browser.runtime.onMessage.addListener((msg:{type?:string})=>{if(msg.type==='disarm-mse' && !automatic){granted=false;if(captured)block(captured);captured=undefined;byUrl.clear();for(const restore of undo.splice(0).reverse()){try{restore();}catch{}}}});
++  try{
++    const expose=install();
++    // Keep early appends isolated until the browser checks the exact frame origin, top-level origin and tab.
++    void browser.runtime.sendMessage({type:'mse-origin-check'}).then(mode=>{
++      if(authState!=='pending')return;
++      if(mode!==true && mode!=='automatic'){teardown();return;}
++      authState='granted';granted=true;automatic=mode==='automatic';expose();
++    }).catch(teardown);
++    browser.runtime.onMessage.addListener((msg:{type?:string})=>{
++      if(msg.type==='disarm-mse' && !automatic)teardown();
++    });
++  }catch{teardown();}
+ }
+diff --git a/src/content/session.ts b/src/content/session.ts
+index af65c93..594b633 100644
+--- a/src/content/session.ts
++++ b/src/content/session.ts
+@@ -80,7 +80,7 @@ export class VideoSession {
+     this.intersectionObserver = new IntersectionObserver(this.onIntersection, { rootMargin: '100px' });
+     this.intersectionObserver.observe(video);
+     this.recheckTimer = window.setInterval(() => {
+-      if (this.video.paused || this.status.code !== 'active') this.update();
++      if (this.video.paused || !this.active || this.upscaler?.contextLost) this.update();
+     }, RECHECK_MS);
+     video.addEventListener('loadstart', this.onNewSource);
+     video.addEventListener('emptied', this.onNewSource);
+@@ -231,9 +231,9 @@ export class VideoSession {
+     this.update();
+   };
+ 
+-  /** New frames are drawn only while active; load, seek and pause are always evaluated. */
++  /** Recheck a missing frame as soon as playback produces one. */
+   private readonly onVideoFrame = (kind: 'frame' | 'still') => {
+-    if (kind === 'still' || this.active) this.update();
++    if (kind === 'still' || this.active || this.status.code === 'no-frame') this.update();
+   };
+ 
+   private readonly onIntersection = (entries: IntersectionObserverEntry[]) => {
+@@ -264,7 +264,7 @@ export class VideoSession {
+     if (!v.isConnected) return { code: 'removed' };
+     if (this.onScreen === null) return { code: 'waiting' };
+     if (!this.onScreen) return { code: 'offscreen' };
+-    if (!v.videoWidth || !v.videoHeight) return { code: 'no-frame' };
++    if (v.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !v.videoWidth || !v.videoHeight) return { code: 'no-frame' };
+     if (v.mediaKeys) return this.fail({ code: 'drm' });
+     if (document.fullscreenElement === v) return { code: 'fullscreen-video' };
+ 
+@@ -291,16 +291,16 @@ export class VideoSession {
+     const upscaler = this.acquireUpscaler();
+     if (!(upscaler instanceof Upscaler)) return upscaler;
+ 
+-    const fixed = style.position === 'fixed';
+-    const corner = this.overlay.show(v, result.layout, videoOrigin(v, fixed), fixed, style.zIndex === 'auto' ? '' : style.zIndex);
+-    this.sharpenOnly = result.layout.sharpenOnly;
+-    this.supersampled = result.layout.supersampled;
+     const error = this.draw(upscaler, result.layout);
+     if (error) return error;
+ 
++    this.sharpenOnly = result.layout.sharpenOnly;
++    this.supersampled = result.layout.supersampled;
+     this.frames++;
+     this.updateStats();
+     if (this.gpuSlow) return { code: 'gpu-slow' };
++    const fixed = style.position === 'fixed';
++    const corner = this.overlay.show(v, result.layout, videoOrigin(v, fixed), fixed, style.zIndex === 'auto' ? '' : style.zIndex);
+     this.overlay.label(v, this.settings.showInfo ? this.activeLabel(result.layout) : null, corner, fixed);
+     return ACTIVE;
+   }
+@@ -332,16 +332,20 @@ export class VideoSession {
+     }
+     try {
+       const t0 = performance.now();
+-      upscaler.render(v, v.videoWidth, v.videoHeight, layout.sharpenOnly ? this.sharpenOptions : this.options);
++      if (!upscaler.render(v, v.videoWidth, v.videoHeight, layout.sharpenOnly ? this.sharpenOptions : this.options)) {
++        return { code: upscaler.contextLost ? 'context-lost' : 'no-frame' };
++      }
+       if (this.measureNext) {
+         // Complete a frame only when an actual GPU cost measurement is needed.
+         upscaler.finish();
++        if (upscaler.contextLost) return { code: 'context-lost' };
+         this.frameCost = performance.now() - t0;
+         this.sampledInWindow = true;
+         this.measureNext = false;
+       }
+       return null;
+     } catch (e) {
++      if (upscaler.contextLost) return { code: 'context-lost' };
+       // Checked by name: the error may come from another compartment, where instanceof fails.
+       if ((e as { name?: unknown } | null)?.name === 'SecurityError') return this.fail({ code: 'cross-origin' });
+       return this.fail({ code: 'render-error', detail: errorText(e) });
+diff --git a/src/content/timed-cues.ts b/src/content/timed-cues.ts
+index f4b5c48..d7c4721 100644
+--- a/src/content/timed-cues.ts
++++ b/src/content/timed-cues.ts
+@@ -17,7 +17,14 @@ export function timedCues(segments: unknown, audioStart: number, sampleCount: nu
+         !Number.isSafeInteger(startSample) || !Number.isSafeInteger(endSample) ||
+         startSample < 0 || endSample <= startSample || endSample > sampleCount) continue;
+     const start = audioStart + startSample / SAMPLE_RATE;
+-    if (start >= now) cues.push({ text, start, end: audioStart + endSample / SAMPLE_RATE });
++    const end = audioStart + endSample / SAMPLE_RATE;
++    if (end > now + 0.15) cues.push({ text, start, end });
+   }
+   return cues.sort((a, b) => a.start - b.start);
+ }
++
++export function pruneExpiredCues(track: TextTrack, now: number): void {
++  for (const cue of Array.from(track.cues ?? [])) {
++    if (cue.endTime < now - 30) track.removeCue(cue);
++  }
++}
+diff --git a/src/core/hook-pipeline.ts b/src/core/hook-pipeline.ts
+index 588e651..d8f3780 100644
+--- a/src/core/hook-pipeline.ts
++++ b/src/core/hook-pipeline.ts
+@@ -1,4 +1,4 @@
+-import { evalRpn, parseHooks, type HookPass } from './mpv-hooks';
++import { evalRpn, parseHooks, type HookPass } from './mpv-hooks.ts';
+ 
+ /** A texture with its size, as passes see it. */
+ export interface Image {
+@@ -50,14 +50,17 @@ const FIRST_UNIT = 1;
+ export class HookPipeline {
+   readonly passes: Pass[];
+   private readonly pool = new Map<string, Target>();
++  private lastSize = '';
+   /** Passes whose program is not compiled yet, for compileNext(). */
+   private pending: Pass[];
+   private readonly vert: WebGLShader;
++  private readonly gl: WebGL2RenderingContext;
+ 
+   constructor(
+-    private readonly gl: WebGL2RenderingContext,
++    gl: WebGL2RenderingContext,
+     sources: readonly string[],
+   ) {
++    this.gl = gl;
+     this.passes = sources.flatMap((src, file) =>
+       parseHooks(src).map((p, i): Pass => {
+         const inputs = [...new Set(p.binds.map((b) => (b === 'HOOKED' ? 'MAIN' : b)))];
+@@ -74,7 +77,8 @@ export class HookPipeline {
+    * the texture units from FIRST_UNIT on changed.
+    */
+   run(input: Image, outW: number, outH: number): PipelineResult {
+-    const gl = this.gl;
++    const sizeKey = `${input.w}x${input.h}:${outW}x${outH}`;
++    const used = sizeKey === this.lastSize ? null : new Set<string>();
+     const saved = new Map<string, Image>();
+     let main: Image = input;
+     const size = (name: string, dim: 'w' | 'h'): number => {
+@@ -102,19 +106,31 @@ export class HookPipeline {
+       if (inputs.some((img) => img.tex === this.pool.get(key)?.tex)) key += '#2';
+       const target = this.target(key, w, h, p.components);
+       this.draw(p, inputs, target);
++      used?.add(key);
+       if (writesMain) main = target;
+       else saved.set(p.save!, target);
+     }
++    if (used) {
++      for (const [key, target] of this.pool) {
++        if (used.has(key)) continue;
++        this.deleteTarget(target);
++        this.pool.delete(key);
++      }
++      this.lastSize = sizeKey;
++    }
+     return { main, saved };
+   }
+ 
+   /** Frees the textures (the programs stay, they are small). */
+   release(): void {
+-    for (const t of this.pool.values()) {
+-      this.gl.deleteTexture(t.tex);
+-      this.gl.deleteFramebuffer(t.fbo);
+-    }
++    for (const t of this.pool.values()) this.deleteTarget(t);
+     this.pool.clear();
++    this.lastSize = '';
++  }
++
++  private deleteTarget(target: Target): void {
++    this.gl.deleteFramebuffer(target.fbo);
++    this.gl.deleteTexture(target.tex);
+   }
+ 
+   /**
+diff --git a/src/core/upscaler.ts b/src/core/upscaler.ts
+index d0e350e..251403c 100644
+--- a/src/core/upscaler.ts
++++ b/src/core/upscaler.ts
+@@ -127,16 +127,24 @@ export class Upscaler {
+ 
+   /**
+    * Uploads the current frame of `source` and draws it onto the canvas.
++   * Returns false if the frame is unavailable or the context is lost.
+    * Throws SecurityError if the source is cross-origin without CORS.
+    */
+-  render(source: TexImageSource, srcW: number, srcH: number, opts: RenderOptions): void {
++  render(source: TexImageSource | null, srcW: number, srcH: number, opts: RenderOptions): boolean {
++    if (!source || !(srcW > 0 && srcH > 0) || this.contextLost) return false;
++    if ('videoWidth' in source && (source.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
++        !source.videoWidth || !source.videoHeight)) return false;
++    if (!this.upload(source, srcW, srcH)) return false;
++    this.drawFrame(srcW, srcH, opts);
++    return !this.contextLost;
++  }
++
++  private drawFrame(srcW: number, srcH: number, opts: RenderOptions): void {
+     const gl = this.gl;
+-    if (gl.isContextLost() || srcW === 0 || srcH === 0) return;
+     const outW = gl.drawingBufferWidth;
+     const outH = gl.drawingBufferHeight;
+     const split = opts.split >= 0 ? opts.split * outW : -1;
+ 
+-    this.upload(source, srcW, srcH);
+     gl.bindVertexArray(this.vao);
+ 
+     // Debanded gradients have in-between values: half-float targets and a dithered output keep them.
+@@ -304,17 +312,29 @@ export class Upscaler {
+     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+   }
+ 
+-  private upload(source: TexImageSource, w: number, h: number): void {
++  private upload(source: TexImageSource, w: number, h: number): boolean {
+     const gl = this.gl;
+     gl.activeTexture(gl.TEXTURE0 + SRC_UNIT);
+     gl.bindTexture(gl.TEXTURE_2D, this.srcTex);
+     if (w !== this.srcW || h !== this.srcH) {
+-      // Explicit storage: texImage2D from a video with no frame yet would leave the texture empty for good.
+-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+-      this.srcW = w;
+-      this.srcH = h;
++      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
++      if (!this.checkError('source upload')) return false;
++    } else {
++      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
++      return !this.contextLost;
+     }
+-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
++    this.srcW = w;
++    this.srcH = h;
++    return true;
++  }
++
++  private checkError(operation: string): boolean {
++    const gl = this.gl;
++    if (gl.isContextLost()) return false;
++    const error = gl.getError();
++    if (error === gl.CONTEXT_LOST_WEBGL) return false;
++    if (error !== gl.NO_ERROR) throw new Error(`WebGL ${operation} failed (0x${error.toString(16)})`);
++    return true;
+   }
+ 
+   private createTarget(filter: number): Target {
+diff --git a/src/shared/automatic-captions.ts b/src/shared/automatic-captions.ts
+index 1d2fe31..580378e 100644
+--- a/src/shared/automatic-captions.ts
++++ b/src/shared/automatic-captions.ts
+@@ -1,6 +1,35 @@
+ const WATCH_ORIGIN = 'https://video.example.org';
+ export const PLAYER_ORIGIN = 'https://player.vidzee.wtf';
+ 
++const automaticRetryDelays = [2000, 5000, 10000, 20000];
++
++export class AutomaticCaptionRetry {
++  private source = '';
++  private automaticFailures = 0;
++  private automaticRetryAfter = 0;
++  private rejectedAutomaticSource = '';
++
++  reset(source = ''): void {
++    this.source = source;
++    this.automaticFailures = 0;
++    this.automaticRetryAfter = 0;
++    this.rejectedAutomaticSource = '';
++  }
++
++  allows(source: string, now: number): boolean {
++    if (source !== this.source) this.reset(source);
++    return source !== this.rejectedAutomaticSource && now >= this.automaticRetryAfter;
++  }
++
++  failed(source: string, recoverable: boolean, now: number): number | undefined {
++    if (source !== this.source) this.reset(source);
++    const delay = recoverable ? automaticRetryDelays[this.automaticFailures++] : undefined;
++    if (delay === undefined) this.rejectedAutomaticSource = source;
++    else this.automaticRetryAfter = now + delay;
++    return delay;
++  }
++}
++
+ /** Only the verified, finite-length embed is automatically allowed to tap open MediaSource audio. */
+ export function automaticMsePair(top: string, frame: string): boolean {
+   try {
+diff --git a/test/unit/automatic-captions.test.ts b/test/unit/automatic-captions.test.ts
+index 7c77425..f689495 100644
+--- a/test/unit/automatic-captions.test.ts
++++ b/test/unit/automatic-captions.test.ts
+@@ -1,6 +1,6 @@
+ import { test } from 'node:test';
+ import { strict as assert } from 'node:assert';
+-import { automaticMsePair, automaticFile } from '../../src/shared/automatic-captions.ts';
++import { AutomaticCaptionRetry, automaticMsePair, automaticFile } from '../../src/shared/automatic-captions.ts';
+ 
+ test('automatically captures the known on-demand embed only on its authorized parent', () => {
+   const parent = 'https://video.example.org/series/episode';
+@@ -22,3 +22,47 @@ test('automatically probes only known clear media file forms', () => {
+   assert.equal(automaticFile('blob:https://example.net/id', 30), false);
+   assert.equal(automaticFile('https://u:p@cdn.example.net/clip.mp4', 30), false);
+ });
++
++const source = 'https://cdn.example.net/clip.mp4';
++const otherSource = 'https://cdn.example.net/other.mp4';
++
++test('recoverable caption failures back off before allowing another attempt', () => {
++  const retry = new AutomaticCaptionRetry();
++  let now = 100;
++  assert.equal(retry.allows(source, now), true);
++
++  for (const delay of [2000, 5000, 10000, 20000]) {
++    assert.equal(retry.failed(source, true, now), delay);
++    assert.equal(retry.allows(source, now + delay - 1), false);
++    now += delay;
++    assert.equal(retry.allows(source, now), true);
++  }
++
++  assert.equal(retry.failed(source, true, now), undefined);
++  assert.equal(retry.allows(source, now + 60_000), false);
++  retry.reset();
++  assert.equal(retry.allows(source, now), true);
++  assert.equal(retry.failed(source, true, now), 2000);
++});
++
++test('a successful caption attempt clears the consecutive failure count', () => {
++  const retry = new AutomaticCaptionRetry();
++  assert.equal(retry.failed(source, true, 0), 2000);
++  assert.equal(retry.failed(source, true, 2000), 5000);
++  assert.equal(retry.allows(source, 7000), true);
++
++  retry.reset(source);
++  assert.equal(retry.failed(source, true, 7000), 2000);
++  assert.equal(retry.allows(source, 9000), true);
++});
++
++test('a non-recoverable caption failure blocks retries until reset or a source change', () => {
++  const retry = new AutomaticCaptionRetry();
++  assert.equal(retry.failed(source, false, 0), undefined);
++  assert.equal(retry.allows(source, 60_000), false);
++  retry.reset();
++  assert.equal(retry.allows(source, 60_000), true);
++
++  assert.equal(retry.failed(source, false, 60_000), undefined);
++  assert.equal(retry.allows(otherSource, 60_000), true);
++});
+diff --git a/test/unit/hook-pipeline.test.ts b/test/unit/hook-pipeline.test.ts
+new file mode 100644
+index 0000000..8d7dfa0
+--- /dev/null
++++ b/test/unit/hook-pipeline.test.ts
+@@ -0,0 +1,63 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { HookPipeline } from '../../src/core/hook-pipeline.ts';
++
++test('hook pool reuses live targets and deletes stale textures and framebuffers on size changes', () => {
++  const textures = new Set<WebGLTexture>();
++  const framebuffers = new Set<WebGLFramebuffer>();
++  const gl = new Proxy({
++    FRAMEBUFFER_COMPLETE: 1,
++    checkFramebufferStatus: () => 1,
++    getShaderParameter: () => true,
++    getProgramParameter: () => true,
++    createTexture: () => {
++      const texture = {} as WebGLTexture;
++      textures.add(texture);
++      return texture;
++    },
++    createFramebuffer: () => {
++      const framebuffer = {} as WebGLFramebuffer;
++      framebuffers.add(framebuffer);
++      return framebuffer;
++    },
++    deleteTexture: (texture: WebGLTexture) => assert.ok(textures.delete(texture)),
++    deleteFramebuffer: (framebuffer: WebGLFramebuffer) => assert.ok(framebuffers.delete(framebuffer)),
++  }, {
++    get: (target, key) => Reflect.get(target, key) ?? (() => ({})),
++  }) as unknown as WebGL2RenderingContext;
++  const pipeline = new HookPipeline(gl, [`
++//!HOOK MAIN
++//!BIND HOOKED
++//!SAVE ALWAYS
++vec4 hook() { return HOOKED_tex(HOOKED_pos); }
++
++//!HOOK MAIN
++//!BIND ALWAYS
++//!SAVE UPSCALE
++//!WHEN OUTPUT.w NATIVE.w >
++//!WIDTH OUTPUT.w
++//!HEIGHT OUTPUT.h
++vec4 hook() { return ALWAYS_tex(ALWAYS_pos); }
++`]);
++  const input = { tex: {} as WebGLTexture, w: 1280, h: 720 };
++  const first = pipeline.run(input, 1920, 1080);
++  const again = pipeline.run(input, 1920, 1080);
++  assert.equal(again.saved.get('UPSCALE')?.tex, first.saved.get('UPSCALE')?.tex);
++  assert.equal(textures.size, 2);
++
++  const resized = pipeline.run(input, 2560, 1440);
++  assert.equal(resized.saved.get('ALWAYS')?.tex, first.saved.get('ALWAYS')?.tex);
++  assert.ok(!textures.has(first.saved.get('UPSCALE')!.tex));
++  assert.equal(textures.size, 2);
++  assert.equal(framebuffers.size, 2);
++
++  const switched = pipeline.run({ ...input, w: 1920, h: 1080 }, 1920, 1080);
++  assert.ok(!switched.saved.has('UPSCALE'));
++  assert.ok(!textures.has(first.saved.get('ALWAYS')!.tex));
++  assert.equal(textures.size, 1);
++  assert.equal(framebuffers.size, 1);
++
++  pipeline.release();
++  assert.equal(textures.size, 0);
++  assert.equal(framebuffers.size, 0);
++});
+diff --git a/test/unit/speech-queue.test.ts b/test/unit/speech-queue.test.ts
+index fe105cd..bfc14d3 100644
+--- a/test/unit/speech-queue.test.ts
++++ b/test/unit/speech-queue.test.ts
+@@ -8,7 +8,56 @@ test('seeks drain old work and send only the latest epoch on the same connection
+   const req=(id:number,epoch:number)=>({id,epoch,pcm:'test'});
+   q.enqueue(req(1,0));q.cancel(1);q.enqueue(req(2,1));q.cancel(2);q.enqueue(req(3,2));
+   assert.deepEqual(sent.map(r=>r.id),[1]);
+-  q.reply({id:1,epoch:0,text:'stale'});assert.deepEqual(sent.map(r=>r.id),[1,3]);assert.equal(received.length,0);
++  q.reply({id:1,epoch:0,error:'Superseded'});assert.deepEqual(sent.map(r=>r.id),[1,3]);assert.equal(received.length,0);
+   q.reply({id:3,epoch:2,text:'current'});assert.deepEqual(received.map(r=>r.text),['current']);
+   q.enqueue(req(4,2));q.close();q.reply({id:4,epoch:2,text:'closed'});assert.equal(received.length,1);
+ });
++
++test('a current superseded request completes without an error and the queue keeps running',()=>{
++  const sent:SpeechRequest[]=[],received:SpeechReply[]=[];
++  const queue=new SpeechQueue(request=>sent.push(request),reply=>received.push(reply));
++  queue.enqueue({id:1,epoch:0,pcm:'test'});
++  queue.enqueue({id:2,epoch:0,pcm:'test'});
++  queue.reply({id:1,epoch:0,error:'Superseded'});
++  assert.deepEqual(received,[{id:1,epoch:0,superseded:true}]);
++  assert.deepEqual(sent.map(request=>request.id),[1,2]);
++  queue.reply({id:2,epoch:0,error:'Unavailable'});
++  assert.deepEqual(received[1],{id:2,epoch:0,error:'Unavailable'});
++});
++
++test('a synchronous send failure reports the failure and releases the active slot',t=>{
++  const sent:SpeechRequest[]=[],received:SpeechReply[]=[];
++  let failures=0;
++  const queue=new SpeechQueue(request=>{
++    sent.push(request);
++    if(request.id===1)throw new Error('Disconnected');
++  },reply=>received.push(reply),()=>{failures++;});
++  t.after(()=>queue.close());
++
++  queue.enqueue({id:1,epoch:0,pcm:'test'});
++  assert.equal(failures,1);
++  queue.enqueue({id:2,epoch:0,pcm:'test'});
++  assert.deepEqual(sent.map(request=>request.id),[1,2]);
++  queue.close();
++  queue.reply({id:2,epoch:0,text:'closed'});
++  assert.deepEqual(received,[]);
++  assert.equal(failures,1);
++});
++
++test('the watchdog reports a stalled request and closes the queue',t=>{
++  t.mock.timers.enable({apis:['setTimeout']});
++  const sent:SpeechRequest[]=[],received:SpeechReply[]=[];
++  let failures=0;
++  const queue=new SpeechQueue(request=>sent.push(request),reply=>received.push(reply),()=>{failures++;});
++
++  queue.enqueue({id:1,epoch:0,pcm:'test'});
++  queue.enqueue({id:2,epoch:0,pcm:'test'});
++  t.mock.timers.tick(94_999);
++  assert.equal(failures,0);
++  t.mock.timers.tick(1);
++  assert.equal(failures,1);
++  queue.reply({id:1,epoch:0,text:'late'});
++  queue.enqueue({id:3,epoch:0,pcm:'test'});
++  assert.deepEqual(sent.map(request=>request.id),[1]);
++  assert.deepEqual(received,[]);
++});
+diff --git a/test/unit/timed-captions.test.ts b/test/unit/timed-captions.test.ts
+index 5489660..e42a34e 100644
+--- a/test/unit/timed-captions.test.ts
++++ b/test/unit/timed-captions.test.ts
+@@ -1,20 +1,33 @@
+ import { test } from 'node:test';
+ import { strict as assert } from 'node:assert';
+-import { timedCues } from '../../src/content/timed-cues.ts';
++import { pruneExpiredCues, timedCues } from '../../src/content/timed-cues.ts';
+ 
+ test('places the line at voiced speech time even with noise before it',()=>{
+   const result=timedCues([{ text:'Actual words',startSample:35200,endSample:80000 }],21.1,96000,22);
+   assert.deepEqual(result,[{ text:'Actual words',start:23.3,end:26.1 }]);
+ });
+ 
+-test('rejects late and invalid model times, and orders the remaining phrases',()=>{
++test('keeps partially elapsed cues, rejects expired and invalid cues, and sorts by start',()=>{
+   const r=timedCues([
+     {text:'later',startSample:64000,endSample:80000},
+     {text:'outside',startSample:65000,endSample:97000},
+     {text:'negative',startSample:-5,endSample:7000},
+     {text:'early',startSample:16000,endSample:25000},
++    {text:'too little left',startSample:24000,endSample:42400},
++    {text:'still speaking',startSample:32000,endSample:45600},
+     {text:'first',startSample:48000,endSample:58000}
+   ],10,96000,12.5);
+-  assert.deepEqual(r.map(c=>c.text),['first','later']);
++  assert.deepEqual(r.map(c=>c.text),['still speaking','first','later']);
++  assert.deepEqual(r[0],{text:'still speaking',start:12,end:12.85});
+   assert.deepEqual(timedCues(null,10,96000,9),[]);
+ });
++
++test('prunes only cues ending more than 30 seconds behind playback',()=>{
++  const cues=[{endTime:2},{endTime:3},{endTime:10},{endTime:35},{endTime:50}];
++  const track={
++    cues,
++    removeCue(cue:(typeof cues)[number]) { cues.splice(cues.indexOf(cue),1); }
++  };
++  pruneExpiredCues(track as unknown as TextTrack,40);
++  assert.deepEqual(cues.map(cue=>cue.endTime),[10,35,50]);
++});

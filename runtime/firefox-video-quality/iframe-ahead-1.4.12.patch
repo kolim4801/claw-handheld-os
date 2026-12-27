@@ -1,0 +1,121 @@
+diff --git a/extension/manifest.json b/extension/manifest.json
+index 0244af0..70e1862 100644
+--- a/extension/manifest.json
++++ b/extension/manifest.json
+@@ -1,7 +1,7 @@
+ {
+   "manifest_version": 3,
+   "name": "Claw Video Quality",
+-  "version": "1.4.11",
++  "version": "1.4.12",
+   "description": "Hardware-accelerated denoising and upscaling for Firefox on the Claw.",
+   "default_locale": "en",
+   "icons": {
+diff --git a/package-lock.json b/package-lock.json
+index bc2e768..cce7ffa 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.11",
++  "version": "1.4.12",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "claw-video-quality",
+-      "version": "1.4.11",
++      "version": "1.4.12",
+       "license": "MIT",
+       "devDependencies": {
+         "@types/firefox-webext-browser": "^143.0.1",
+diff --git a/package.json b/package.json
+index c79d722..6db7f91 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.11",
++  "version": "1.4.12",
+   "private": true,
+   "type": "module",
+   "description": "Real-time upscaling of HTML5 videos in Firefox with FSRCNNX and Anime4K on WebGL2",
+diff --git a/src/content/ahead.ts b/src/content/ahead.ts
+index 8df5340..280d6c7 100644
+--- a/src/content/ahead.ts
++++ b/src/content/ahead.ts
+@@ -1,3 +1,4 @@
++import { monoPcm } from './mono-pcm';
+ import {openClearHls} from './clear-hls';
+ import { GeneratedCaptionPages } from './caption-pages';
+ /** A deliberately bounded path for finite, direct files Firefox can read with page-origin CORS. */
+@@ -66,9 +67,7 @@ async function decode(url:string,signal:AbortSignal,duration:number):Promise<Flo
+   if(signal.aborted || audio.duration>MAX_SECONDS || Math.abs(audio.duration-duration)>.12)throw Error('The audio and video timelines do not match.');
+   // Refuse ambiguous multichannel/downmix layouts instead of guessing speaker positions.
+   if(audio.numberOfChannels>2)throw Error('Only mono and stereo audio are supported.');
+-  const mono=audio.getChannelData(0).slice();
+-  if(audio.numberOfChannels===2){const r=audio.getChannelData(1);for(let i=0;i<mono.length;i++)mono[i]=(mono[i]+r[i])*.5;}
+-  return mono;
++  return monoPcm(audio);
+ }
+ 
+ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=>TextTrack,stopTrack:()=>void,notice:(s:string)=>void):()=>void{
+diff --git a/src/content/clear-hls.ts b/src/content/clear-hls.ts
+index b21e927..8787373 100644
+--- a/src/content/clear-hls.ts
++++ b/src/content/clear-hls.ts
+@@ -1,3 +1,4 @@
++import { monoPcm } from './mono-pcm';
+ /** Restricted static HLS/CMAF VOD with one clear, separate audio representation. */
+ interface Segment {url:string; start:number; end:number}
+ const deny = (reason:string):never => {throw Error(reason);};
+@@ -93,7 +94,6 @@ export async function openClearHls(master:string,videoDuration:number,signal:Abo
+     }
+     const a=await new OfflineAudioContext(1,1,16000).decodeAudioData(join(chunks).buffer),start=selected[0].start,end=selected[selected.length-1].end;
+     if(Math.abs(a.duration-(end-start))>.12 || a.numberOfChannels>2)deny('Decoded window timing mismatch.');
+-    const pcm=a.getChannelData(0).slice();if(a.numberOfChannels===2){const r=a.getChannelData(1);for(let i=0;i<pcm.length;i++)pcm[i]=(pcm[i]+r[i])*.5;}
+-    return {start,end,pcm};
++    return {start,end,pcm:monoPcm(a)};
+   };
+ }
+diff --git a/src/content/mono-pcm.ts b/src/content/mono-pcm.ts
+new file mode 100644
+index 0000000..bd6d281
+--- /dev/null
++++ b/src/content/mono-pcm.ts
+@@ -0,0 +1,13 @@
++/** Copy decoded channels into this script's realm before mixing individual samples. */
++export function monoPcm(audio: AudioBuffer): Float32Array {
++  const pcm = new Float32Array(audio.length);
++  audio.copyFromChannel(pcm, 0);
++  if (audio.numberOfChannels === 2) {
++    const right = new Float32Array(audio.length);
++    audio.copyFromChannel(right, 1);
++    for (let i = 0; i < pcm.length; i++) {
++      pcm[i] = (pcm[i] + right[i]) * 0.5;
++    }
++  }
++  return pcm;
++}
+diff --git a/src/content/mse-early.ts b/src/content/mse-early.ts
+index c0ad90b..4aa46ca 100644
+--- a/src/content/mse-early.ts
++++ b/src/content/mse-early.ts
+@@ -1,3 +1,4 @@
++import { monoPcm } from './mono-pcm';
+ /** Registered only on a user-armed frame origin. Firefox exports these wrappers into the
+  * page's MAIN world, keeping the capture state in the extension's isolated world. */
+ import {evict,remember,type Fragment} from './fragment-cache';
+@@ -163,9 +164,7 @@ function install(){
+         let at=0;for(const b of bytes){all.set(b,at);at+=b.length;}
+         const audio=await context.decodeAudioData(all.buffer);
+         if(audio.duration>36 || audio.numberOfChannels>2)throw Error('Buffered audio timeline mismatch.');
+-        const pcm=audio.getChannelData(0);
+-        if(audio.numberOfChannels===2){const right=audio.getChannelData(1);for(let i=0;i<pcm.length;i++)pcm[i]=(pcm[i]+right[i])*.5;}
+-        return pcm;
++        return monoPcm(audio);
+       };
+       // Fragment identity and source revision prevent reuse across eviction or replacement.
+       const prev=cached?.revision===revision?cached:undefined;

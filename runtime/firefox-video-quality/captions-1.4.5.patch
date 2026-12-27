@@ -1,0 +1,630 @@
+diff --git a/extension/manifest.json b/extension/manifest.json
+index b32db5c..6c64421 100644
+--- a/extension/manifest.json
++++ b/extension/manifest.json
+@@ -1,7 +1,7 @@
+ {
+   "manifest_version": 3,
+   "name": "Claw Video Quality",
+-  "version": "1.4.4",
++  "version": "1.4.5",
+   "description": "Hardware-accelerated denoising and upscaling for Firefox on the Claw.",
+   "default_locale": "en",
+   "icons": {
+@@ -70,6 +70,12 @@
+     },
+     "toggle-deband": {
+       "description": "__MSG_cmdToggleDeband__"
++    },
++    "english-subtitles": {
++      "suggested_key": {
++        "default": "Alt+Shift+Y"
++      },
++      "description": "Select English subtitles for the playing video"
+     }
+   },
+   "browser_specific_settings": {
+diff --git a/extension/popup.html b/extension/popup.html
+index 2ae1e1a..7452a07 100644
+--- a/extension/popup.html
++++ b/extension/popup.html
+@@ -73,6 +73,14 @@
+     <ul id="videos"><li class="muted" data-i18n="popupSearching">Searching…</li></ul>
+   </section>
+ 
++  <section>
++    <h2>Video subtitles</h2>
++    <button id="english-captions">English subtitles</button>
++    <label class="field">Load a timed SRT or WebVTT file
++      <input type="file" id="caption-file" accept=".srt,.vtt">
++    </label>
++    <div role="status" id="caption-result"></div>
++  </section>
+   <footer>
+     <a href="#" id="options" data-i18n="popupMoreSettings">More settings</a>
+     <span class="muted" id="version"></span>
+diff --git a/package-lock.json b/package-lock.json
+index 7856dff..5cd5067 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.4",
++  "version": "1.4.5",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "claw-video-quality",
+-      "version": "1.4.4",
++      "version": "1.4.5",
+       "license": "MIT",
+       "devDependencies": {
+         "@types/firefox-webext-browser": "^143.0.1",
+diff --git a/package.json b/package.json
+index 512a7f5..d4c2c35 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.4",
++  "version": "1.4.5",
+   "private": true,
+   "type": "module",
+   "description": "Real-time upscaling of HTML5 videos in Firefox with FSRCNNX and Anime4K on WebGL2",
+diff --git a/src/background/captions.ts b/src/background/captions.ts
+new file mode 100644
+index 0000000..c3177aa
+--- /dev/null
++++ b/src/background/captions.ts
+@@ -0,0 +1,25 @@
++import type { Message } from '../shared/messages';
++interface Offer {frameId:number; session:number; documentKey:string; score:number}
++const requests=new Map<string,{tabId:number; offers:Offer[]}>();
++
++export function offerCaptionTarget(message: Extract<Message,{type:'caption-offer'}>, tabId?:number,frameId?:number):void {
++  const request=requests.get(message.request);
++  if (!request || request.tabId!==tabId || frameId===undefined || !Number.isFinite(message.score)) return;
++  request.offers.push({frameId,session:message.session,documentKey:message.documentKey,score:message.score});
++}
++const busy=new Set<number>();
++export async function activateCaptions(tabId:number, text?:string):Promise<string> {
++  if(busy.has(tabId))return 'Subtitle selection is already in progress.';
++  busy.add(tabId);
++  const key=crypto.randomUUID();
++  const task={tabId,offers:[] as Offer[]};
++  requests.set(key,task);
++  try {
++    await browser.tabs.sendMessage(tabId,{type:'caption-query',request:key} satisfies Message).catch(()=>undefined);
++    // Each content script replies separately, since sendMessage only returns one frame's response.
++    await new Promise(resolve=>setTimeout(resolve,150));
++    const target=task.offers.sort((a,b)=>b.score-a.score || a.frameId-b.frameId)[0];
++    if(!target) return 'No visible video found. Enable the extension for this site and start the video.';
++    return await browser.tabs.sendMessage(tabId,{type:'caption-apply',documentKey:target.documentKey,session:target.session,text} satisfies Message,{frameId:target.frameId}) || 'The video changed. Try again.';
++  } finally { requests.delete(key);busy.delete(tabId); }
++}
+diff --git a/src/background/main.ts b/src/background/main.ts
+index 094a239..85f53a1 100644
+--- a/src/background/main.ts
++++ b/src/background/main.ts
+@@ -3,6 +3,7 @@ import { QUALITIES } from '../core/modes';
+ import { isSiteEnabled, loadSettings, migrateLegacyQuality, normalizeHost, onSettingsChanged, updateSettings, type Settings } from '../shared/settings';
+ import { hasSiteAccess, openOnboarding } from '../shared/permissions';
+ import { log } from '../shared/log';
++import {activateCaptions,offerCaptionTarget} from './captions';
+ import type { Message } from '../shared/messages';
+ 
+ /** Current settings: loaded once per background lifetime, then kept up to date by onChanged. */
+@@ -33,6 +34,10 @@ browser.tabs.onActivated.addListener(async ({ tabId }) => {
+ });
+ 
+ browser.runtime.onMessage.addListener((message: Message, sender) => {
++  if(message?.type==='caption-offer') { offerCaptionTarget(message,sender.tab?.id,sender.frameId); return; }
++  if(message?.type==='caption-request' && sender.url?.startsWith(browser.runtime.getURL(''))) {
++    return activateCaptions(message.tabId,message.text).catch(()=> 'The video changed. Try again.');
++  }
+   if (message?.type === 'get-site') return Promise.resolve(normalizeHost(sender.tab?.url));
+ });
+ 
+@@ -46,6 +51,10 @@ const COMMANDS: Record<string, (s: Settings) => Partial<Settings>> = {
+ };
+ 
+ browser.commands.onCommand.addListener((command) => {
++  if(command==='english-subtitles') {
++    void browser.tabs.query({active:true,currentWindow:true}).then(async ([tab])=>{if(tab?.id!==undefined)await activateCaptions(tab.id);}).catch(()=>{});
++    return;
++  }
+   const change = COMMANDS[command];
+   if (change) updateSettings(change);
+ });
+diff --git a/src/content/caption-file.ts b/src/content/caption-file.ts
+new file mode 100644
+index 0000000..3c57393
+--- /dev/null
++++ b/src/content/caption-file.ts
+@@ -0,0 +1,31 @@
++export interface TimedLine { start: number; end: number; text: string }
++export const MAX_SUBTITLE_SIZE = 2 * 1024 * 1024;
++function seconds(value: string): number {
++  const match = /^(?:(\d{2,}):)?(\d{2}):(\d{2})[.,](\d{3})$/.exec(value);
++  if (!match || +match[2] > 59 || +match[3] > 59) return NaN;
++  return +(match[1] || 0) * 3600 + +match[2] * 60 + +match[3] + +match[4] / 1000;
++}
++
++/** Plain caption dialogue from SRT or WebVTT. Never inject file contents as page HTML. */
++export function readCaptionFile(source: string): TimedLine[] {
++  if (source.length > MAX_SUBTITLE_SIZE) throw Error('Subtitle file exceeds 2 MiB.');
++  const result: TimedLine[] = [];
++  const seen = new Set<string>();
++  for (const block of source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split(/\n[ \t]*\n/)) {
++    const lines = block.trim().split('\n');
++    if (/^(WEBVTT(?:\s|$)|NOTE(?:\s|$)|STYLE$|REGION$)/.test(lines[0])) continue;
++    const i = lines[0].includes('-->') ? 0 : 1;
++    const match = /^(\S+)\s+-->\s+(\S+)(?:[ \t].*)?$/.exec(lines[i] || '');
++    if (!match) continue;
++    const start = seconds(match[1]), end = seconds(match[2]);
++    const text = lines.slice(i + 1).join('\n').trim();
++    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || !text) continue;
++    const key = JSON.stringify([start, end, text]);
++    if (seen.has(key)) continue;
++    if (result.length >= 20000) throw Error('Subtitle file exceeds 20,000 cues.');
++    seen.add(key);
++    result.push({start, end, text});
++  }
++  if (!result.length) throw Error('No timed SRT or WebVTT cues found.');
++  return result;
++}
+diff --git a/src/content/captions.ts b/src/content/captions.ts
+new file mode 100644
+index 0000000..565609b
+--- /dev/null
++++ b/src/content/captions.ts
+@@ -0,0 +1,179 @@
++import { readCaptionFile } from './caption-file';
++import { providerEnglish } from './provider-captions';
++
++const caption = (track: TextTrack) => track.kind === 'captions' || track.kind === 'subtitles';
++const isEnglish = (track: TextTrack) => /^en(?:-|$)/i.test(track.language) || /^(English|Englisch)(?:\b|$)/i.test(track.label);
++
++export function isOnDemand(video: HTMLVideoElement): boolean {
++  const player=video.closest('.html5-video-player');
++  const liveBadge=player?.querySelector<HTMLElement>('.ytp-live-badge');
++  return Number.isFinite(video.duration) && video.duration>0 &&
++    !player?.classList.contains('ytp-live') &&
++    !(liveBadge && liveBadge.getClientRects().length && getComputedStyle(liveBadge).visibility!=='hidden');
++}
++
++export class PlayerCaptions {
++  private file: HTMLTrackElement | null = null;
++  private selected: TextTrack | null = null;
++  private saved = new Map<TextTrack,TextTrackMode>();
++  private observed = new Set<TextTrack>();
++  private generation = 0;
++  private message: HTMLDivElement | null = null;
++  private timer = 0;
++  private route: string;
++  private busy = false;
++  private nextFrame: number | null = null;
++  private readonly timedText = new WeakMap<VTTCue,{source:string;parts:{at:number;line:string}[]}>();
++
++  constructor(private video: HTMLVideoElement, private draw: (text: string) => void) {
++    this.route = location.href;
++    video.textTracks.addEventListener('change',this.update);
++    video.textTracks.addEventListener('addtrack',this.update);
++    video.textTracks.addEventListener('removetrack',this.update);
++    for (const e of ['seeking','seeked','timeupdate','playing','pause','ratechange']) video.addEventListener(e,this.update);
++    video.addEventListener('loadstart',this.reset);
++    video.addEventListener('emptied',this.reset);
++    this.update();
++  }
++
++  private cueLine(cue:VTTCue,now:number):string {
++    let cached=this.timedText.get(cue);
++    if(!cached || cached.source!==cue.text) {
++      const parts:{at:number;line:string}[]=[];
++      let start=0,at=cue.startTime,full='';
++      const store=(end:number)=>{
++        full+=cue.text.slice(start,end);
++        const line=new VTTCue(cue.startTime,cue.endTime,full).getCueAsHTML().textContent?.trim() || '';
++        parts.push({at,line});
++      };
++      for(const token of cue.text.matchAll(/<((?:\d{2,}:)?\d{2}:\d{2}\.\d{3})>/g)) {
++        const boundary=token[1].split(':').reduce((n,part)=>n*60+Number(part),0);
++        if(boundary<=at || boundary>=cue.endTime)continue;
++        store(token.index!);start=token.index!+token[0].length;at=boundary;
++      }
++      store(cue.text.length);
++      cached={source:cue.text,parts};this.timedText.set(cue,cached);
++    }
++    const ahead=cached.parts.findIndex(p=>p.at>now);
++    if(ahead>=0 && !this.video.paused && this.nextFrame===null) {
++      this.nextFrame=this.video.requestVideoFrameCallback(()=>{this.nextFrame=null;this.update();});
++    }
++    return cached.parts[(ahead<0?cached.parts.length:ahead)-1]?.line || '';
++  }
++
++  private update = () => {
++    if (location.href !== this.route) {
++      this.route = location.href;
++      this.reset();
++      return;
++    }
++    if (!this.selected || !isOnDemand(this.video)) { this.draw(''); return; }
++    const tracks = Array.from(this.video.textTracks).filter(t => caption(t) && t.mode==='showing');
++    for (const t of this.observed) if (!tracks.includes(t)) {
++      t.removeEventListener('cuechange',this.update);
++      this.observed.delete(t);
++    }
++    const lines = new Set<string>();
++    for (const t of tracks) {
++      if (!this.observed.has(t)) {
++        t.addEventListener('cuechange',this.update);
++        this.observed.add(t);
++      }
++      for (const cue of Array.from(t.activeCues || [])) {
++        if (cue.startTime<=this.video.currentTime && this.video.currentTime<cue.endTime && 'getCueAsHTML' in cue) {
++          const line=this.cueLine(cue as VTTCue,this.video.currentTime);
++          if (line) lines.add(line);
++        }
++      }
++    }
++    this.draw(Array.from(lines).join('\n'));
++  };
++
++  private restore() {
++    this.file?.remove();
++    this.file=null;
++    for (const [t,mode] of this.saved) {
++      const expected = t===this.selected?'showing':'disabled';
++      if (t.mode===expected && Array.from(this.video.textTracks).includes(t)) t.mode=mode;
++    }
++    this.saved.clear(); this.selected=null;
++  }
++
++  private reset = () => {
++    ++this.generation;
++    if(this.nextFrame!==null)this.video.cancelVideoFrameCallback(this.nextFrame);
++    this.nextFrame=null;
++    this.restore();
++    this.draw('');
++  };
++
++  private select(track: TextTrack) {
++    for (const t of Array.from(this.video.textTracks)) {
++      if (!caption(t) || (t!==track && t.mode!=='showing')) continue;
++      this.saved.set(t,t.mode);
++      t.mode=t===track?'showing':'disabled';
++    }
++    this.selected=track;
++    this.update();
++  }
++
++  async activate(source?: string): Promise<string> {
++    if (!isOnDemand(this.video)) return 'Subtitles are available for on-demand video after its duration loads.';
++    if (this.busy) return 'Subtitle selection is already in progress.';
++    this.busy=true;
++    try {
++      if (source!==undefined) {
++        const rows=readCaptionFile(source); // Validate before replacing an existing working track.
++        if (this.video.closest('.html5-video-player')?.querySelector('.ytp-subtitles-button[aria-pressed="true"]')) {
++          return 'Turn off YouTube’s captions before loading the local subtitle file.';
++        }
++        this.restore();
++        const file=document.createElement('track');
++        file.kind='subtitles'; file.label='Claw English'; file.srclang='en';
++        this.video.append(file); this.file=file;
++        file.track.mode='hidden';
++        try {
++          for (const row of rows) file.track.addCue(new VTTCue(row.start,row.end,row.text));
++          this.select(file.track);
++        } catch (e) { this.restore(); throw e; }
++        return 'Loaded '+rows.length+' timed English cues.';
++      }
++      if (this.selected) {
++        this.restore(); this.update();
++        return 'Restored the player’s previous subtitle setting.';
++      }
++      const english=Array.from(this.video.textTracks).find(t=>caption(t) && isEnglish(t));
++      if (english) {
++        this.select(english);
++        return 'English subtitles selected.';
++      }
++      const epoch=this.generation;
++      return await providerEnglish(this.video,()=>epoch===this.generation && this.video.isConnected && this.route===location.href);
++    } finally { this.busy=false; }
++  }
++
++  notify(text: string) {
++    clearTimeout(this.timer);
++    this.message?.remove();
++    const el=document.createElement('div');
++    el.dataset.videoUpscaler=''; el.setAttribute('role','status'); el.textContent=text;
++    Object.assign(el.style,{position:'fixed',bottom:'12%',left:'50%',transform:'translateX(-50%)',zIndex:'2147483647',background:'#111',color:'white',padding:'.5em .8em',font:'16px sans-serif',pointerEvents:'none'});
++    const fs=document.fullscreenElement;
++    if (fs===this.video) return;
++    (fs || document.body)?.append(el);
++    this.message=el;
++    this.timer=window.setTimeout(()=>el.remove(),2800);
++  }
++
++  dispose() {
++    this.reset(); this.message?.remove(); clearTimeout(this.timer);
++    const v=this.video;
++    v.textTracks.removeEventListener('change',this.update);
++    v.textTracks.removeEventListener('addtrack',this.update);
++    v.textTracks.removeEventListener('removetrack',this.update);
++    for (const e of ['seeking','seeked','timeupdate','playing','pause','ratechange']) v.removeEventListener(e,this.update);
++    v.removeEventListener('loadstart',this.reset); v.removeEventListener('emptied',this.reset);
++    for (const t of this.observed) t.removeEventListener('cuechange',this.update);
++    this.observed.clear();
++  }
++}
+diff --git a/src/content/controller.ts b/src/content/controller.ts
+index da06112..6a01fa8 100644
+--- a/src/content/controller.ts
++++ b/src/content/controller.ts
+@@ -1,3 +1,4 @@
++import { isOnDemand } from './captions';
+ import { VideoSession } from './session';
+ import { GpuBudget } from './perf';
+ import { log } from '../shared/log';
+@@ -64,6 +65,29 @@ export class Controller {
+     this.trackPointer(this.running && settings.compare);
+   }
+ 
++  captionTarget(): {session:number;score:number}|undefined {
++    if(document.visibilityState!=='visible')return;
++    let best:{session:number;score:number}|undefined;
++    for (const [video,s] of this.sessions) {
++      const r=video.getBoundingClientRect();
++      const width=Math.min(r.right,innerWidth)-Math.max(r.left,0),height=Math.min(r.bottom,innerHeight)-Math.max(r.top,0);
++      if(!isOnDemand(video) || !video.isConnected || width<120 || height<68 || !video.videoWidth || getComputedStyle(video).visibility==='hidden')continue;
++      if(document.fullscreenElement && document.fullscreenElement!==video && !document.fullscreenElement.contains(video))continue;
++      const score=width*height*(video.paused?1:4);
++      if(!best || score>best.score)best={session:s.id,score};
++    }
++    return best;
++  }
++
++  async captionAction(id:number,text?:string):Promise<string> {
++    const s=[...this.sessions.values()].find(s=>s.id===id && s.video.isConnected);
++    if(!s)return 'The video changed. Try again.';
++    let message:string;
++    try{message=await s.captions.activate(text);}catch(e){message=e instanceof Error?e.message:'Could not load subtitles.';}
++    s.captions.notify(message);
++    return message;
++  }
++
+   snapshot(): VideoStatus[] {
+     return [...this.sessions.values()].map((s) => s.snapshot());
+   }
+diff --git a/src/content/main.ts b/src/content/main.ts
+index f8b7ae9..3eb6bd2 100644
+--- a/src/content/main.ts
++++ b/src/content/main.ts
+@@ -5,6 +5,7 @@ import { log } from '../shared/log';
+ import type { FrameStatus, Message } from '../shared/messages';
+ 
+ const controller = new Controller();
++const documentKey=Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+ let settings: Settings | null = null;
+ let host: string | null = null;
+ 
+@@ -13,6 +14,12 @@ function apply(): void {
+ }
+ 
+ browser.runtime.onMessage.addListener((message: Message) => {
++  if (message?.type==='caption-query') {
++    const offer=controller.captionTarget();
++    if(offer)return browser.runtime.sendMessage({type:'caption-offer',request:message.request,documentKey,...offer} satisfies Message).then(()=>true);
++    return;
++  }
++  if(message?.type==='caption-apply' && message.documentKey===documentKey) return controller.captionAction(message.session,message.text);
+   if (message?.type !== 'status') return;
+   const videos = controller.snapshot().filter((v) => v.relevant);
+   // Only frames with videos answer: the popup gets the first useful answer.
+diff --git a/src/content/overlay.ts b/src/content/overlay.ts
+index 4639494..5e9c48a 100644
+--- a/src/content/overlay.ts
++++ b/src/content/overlay.ts
+@@ -12,6 +12,20 @@ type Styles = Partial<Record<'position' | 'display' | 'left' | 'top' | 'width' |
+ export class Overlay {
+   private canvasEl = createCanvas();
+   private readonly info = createInfo();
++  private readonly captions = document.createElement('div');
++  private readonly dialogue = document.createElement('span');
++  constructor() {
++    this.captions.dataset.videoUpscaler='';
++    this.captions.dataset.clawCaptions='';
++    Object.assign(this.captions.style,{ display:'none',pointerEvents:'none',textAlign:'center',boxSizing:'border-box',transform:'translateY(-100%)',whiteSpace:'pre-line',overflowWrap:'anywhere',lineHeight:'1.3',color:'white',fontFamily:'sans-serif',fontWeight:'600',textShadow:'0 1px 3px black'});
++    Object.assign(this.dialogue.style,{background:'rgba(0,0,0,.78)',padding:'0 .22em',boxDecorationBreak:'clone'});
++    this.captions.append(this.dialogue);
++  }
++
++  captionsText(text:string):void {
++    if(this.dialogue.textContent!==text)this.dialogue.textContent=text;
++    this.set(this.captions,{display:this.shown && text ? 'block':'none'});
++  }
+   /** Last written styles, per element. */
+   private written = new WeakMap<HTMLElement, Styles>();
+   /** Measured offset between computed and actual position (transformed ancestors, translate…). */
+@@ -44,11 +58,16 @@ export class Overlay {
+       zIndex,
+     });
+     const at = this.place(video, origin.x + content.x, origin.y + content.y, content.x, content.y);
++    const width=content.width-cl-cr, height=content.height-ct-cb;
++    this.set(this.captions,{position:fixed?'fixed':'absolute',left:(at.x+cl+width*.04)+'px',top:(at.y+ct+height*.92)+'px',width:(width*.92)+'px',zIndex,display:this.dialogue.textContent?'block':'none'});
++    const font=Math.max(14,Math.min(56,Math.round(height*.052)))+'px';
++    if(this.captions.style.fontSize!==font)this.captions.style.fontSize=font;
+     return { x: at.x + cl, y: at.y + ct };
+   }
+ 
+   hide(): void {
+     this.set(this.canvasEl, { display: 'none' });
++    this.set(this.captions,{display:'none'});
+   }
+ 
+   /** Label at a point of the containing block; null hides it. */
+@@ -83,12 +102,13 @@ export class Overlay {
+   remove(): void {
+     this.canvasEl.remove();
+     this.info.remove();
++    this.captions.remove();
+   }
+ 
+   /** Canvas and label right after the video (put back if the page moved them). */
+   private attach(video: HTMLVideoElement): void {
+-    if (this.canvasEl.previousElementSibling !== video || this.info.previousElementSibling !== this.canvasEl) {
+-      video.after(this.canvasEl, this.info);
++    if (this.canvasEl.previousElementSibling !== video || this.captions.previousElementSibling !== this.canvasEl || this.info.previousElementSibling !== this.captions) {
++      video.after(this.canvasEl, this.captions, this.info);
+     }
+   }
+ 
+diff --git a/src/content/provider-captions.ts b/src/content/provider-captions.ts
+new file mode 100644
+index 0000000..c04eb0c
+--- /dev/null
++++ b/src/content/provider-captions.ts
+@@ -0,0 +1,58 @@
++const ENGLISH = /^(?:English|Englisch)(?:\s*[-–(\[].*|\s*CC)?$/i;
++const AUTO = /^(?:Auto[- ]translate|Automatisch (?:übersetzen|übersetzt)|Automatische Übersetzung)$/i;
++const SUBS = /^(?:Subtitles(?:\/CC)?|Captions|Untertitel)(?:\b|\s*\()/i;
++const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
++function text(el: Element): string { return (el.textContent || '').replace(/\s+/g,' ').trim(); }
++function visible(el: HTMLElement): boolean { return el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden'; }
++function findEntry(root: Element, pattern: RegExp): HTMLElement | undefined {
++  return Array.from(root.querySelectorAll<HTMLElement>('.ytp-menuitem')).find(el => visible(el) && pattern.test(text(el.querySelector('.ytp-menuitem-label') || el)));
++}
++async function entry(root: Element, pattern: RegExp, valid: () => boolean): Promise<HTMLElement | undefined> {
++  for (let n=0;n<12 && valid();n++) {
++    const match=findEntry(root,pattern);
++    if (match) return match;
++    await wait(50);
++  }
++  return undefined;
++}
++
++/** Interact only with the controls of this video. Never inspect media URLs or player-private APIs. */
++export async function providerEnglish(video: HTMLVideoElement, valid: () => boolean): Promise<string> {
++  const host=location.hostname.toLowerCase();
++  if (/(^|\.)youtube(?:-nocookie)?\.com$/.test(host)) {
++    const player=video.closest('.html5-video-player');
++    if (!player || player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')) return 'Wait for the main YouTube video and try again.';
++    const settings=player.querySelector<HTMLButtonElement>('.ytp-settings-button');
++    if (!settings) return 'Choose English in YouTube Settings → Subtitles/CC.';
++    const menu=player.querySelector<HTMLElement>('.ytp-settings-menu');
++    const wasOpen=!!menu && visible(menu);
++    if (!wasOpen) settings.click();
++    try {
++      const cc=await entry(player,SUBS,valid);
++      if (!cc) return 'YouTube has no accessible subtitles menu for this video.';
++      cc.click();
++      const offered=await entry(player,ENGLISH,valid);
++      if (offered) {
++        if (offered.getAttribute('aria-checked')!=='true') offered.click();
++        return 'Selected English in the YouTube subtitles menu.';
++      }
++      const auto=await entry(player,AUTO,valid);
++      if (!auto) return 'YouTube does not offer English or Auto-translate here.';
++      auto.click();
++      const translated=await entry(player,ENGLISH,valid);
++      if (!translated) return 'Choose English in YouTube’s Auto-translate menu.';
++      translated.click();
++      return 'Selected YouTube Auto-translate → English.';
++    } finally {
++      if (!wasOpen && valid() && menu && visible(menu)) settings.click();
++    }
++  }
++  const player=video.closest('.atvwebplayersdk-player-container, [class*="atvwebplayersdk-player-container"]');
++  if (player && (/(^|\.)primevideo\.com$/.test(host) || /(^|\.)amazon\.(?:com|de|co\.uk|fr|es|it|ca|com\.au|co\.jp)$/.test(host))) {
++    // Prime sometimes offers both audio and subtitles in one dialogue. Do not select an unscoped language row.
++    const control=player.querySelector<HTMLElement>('.atvwebplayersdk-subtitles-button,[data-testid="atvwebplayersdk-subtitles-button"]');
++    if (control && valid() && control.getAttribute('aria-expanded')!=='true') control.click();
++    return 'Prime Video: choose English under Subtitles in the player’s Subtitles and Audio menu.';
++  }
++  return 'No English subtitle track is exposed. Load a timed SRT or WebVTT file from the extension popup.';
++}
+diff --git a/src/content/session.ts b/src/content/session.ts
+index 5623276..214dcf1 100644
+--- a/src/content/session.ts
++++ b/src/content/session.ts
+@@ -4,6 +4,7 @@ import { PERMANENT_CODES, describeStatus, type Status, type VideoStatus } from '
+ import { t } from '../shared/i18n';
+ import { log } from '../shared/log';
+ import { evaluateLayout, MIN_BOX, type Layout } from './layout';
++import { PlayerCaptions } from './captions';
+ import { Overlay, videoOrigin } from './overlay';
+ import { FpsMeter, PerfGovernor, type GpuBudget } from './perf';
+ 
+@@ -29,6 +30,7 @@ export class VideoSession {
+   /** Sequential number, to tell sessions apart in the logs. */
+   readonly id = nextSessionId++;
+   private readonly overlay = new Overlay();
++  readonly captions: PlayerCaptions;
+   private readonly loop: FrameLoop;
+   private readonly resizeObserver: ResizeObserver;
+   private readonly intersectionObserver: IntersectionObserver;
+@@ -70,6 +72,7 @@ export class VideoSession {
+   ) {
+     this.options = this.renderOptions(settings.quality);
+     this.sharpenOptions = this.renderOptions('minimal');
++    this.captions=new PlayerCaptions(video,text=>this.overlay.captionsText(text));
+     this.loop = new FrameLoop(video, this.onVideoFrame);
+     this.resizeObserver = new ResizeObserver(this.update);
+     this.resizeObserver.observe(video);
+@@ -117,6 +120,7 @@ export class VideoSession {
+   dispose(): void {
+     this.disposed = true;
+     this.loop.stop();
++    this.captions.dispose();
+     this.resizeObserver.disconnect();
+     this.intersectionObserver.disconnect();
+     clearInterval(this.recheckTimer);
+diff --git a/src/popup/popup.ts b/src/popup/popup.ts
+index bad3da3..0f7a7d8 100644
+--- a/src/popup/popup.ts
++++ b/src/popup/popup.ts
+@@ -1,3 +1,4 @@
++import { MAX_SUBTITLE_SIZE } from '../content/caption-file';
+ import { QUALITIES, type ChosenQuality } from '../core/modes';
+ import {
+   QUALITY_KEYS,
+@@ -154,3 +155,18 @@ async function refreshStatus(): Promise<void> {
+ render();
+ refreshStatus();
+ setInterval(refreshStatus, 1000);
++
++const captionResult=$<HTMLElement>('caption-result');
++async function captionRequest(text?:string) {
++  if(tab?.id===undefined)return;
++  captionResult.textContent=await browser.runtime.sendMessage({type:'caption-request',tabId:tab.id,text} satisfies Message).catch(()=> 'The video changed. Try again.');
++}
++$('english-captions').addEventListener('click',()=>captionRequest());
++const captionFile=$<HTMLInputElement>('caption-file');
++captionFile.addEventListener('change',async()=>{
++  const file=captionFile.files?.[0];
++  if(!file)return;
++  if(file.size>MAX_SUBTITLE_SIZE){captionResult.textContent='Subtitle file exceeds 2 MiB.';return;}
++  await captionRequest(await file.text());
++  captionFile.value='';
++});
+diff --git a/src/shared/messages.ts b/src/shared/messages.ts
+index 04b740e..1eed5d7 100644
+--- a/src/shared/messages.ts
++++ b/src/shared/messages.ts
+@@ -5,7 +5,11 @@ export type Message =
+   /** content → background: hostname of the tab (also from inside iframes). */
+   | { type: 'get-site' }
+   /** popup → content: state of the frame's videos. */
+-  | { type: 'status' };
++  | { type: 'status' }
++  | { type: 'caption-request'; tabId:number; text?:string }
++  | { type: 'caption-query'; request:string }
++  | { type: 'caption-offer'; request:string; session:number; documentKey:string; score:number }
++  | { type: 'caption-apply'; session:number; documentKey:string; text?:string };
+ 
+ export interface FrameStatus {
+   frame: string;

@@ -1,0 +1,7 @@
+{
+  "name": "claw_vod_speech",
+  "description": "Local Whisper subtitles for Claw Firefox",
+  "path": "/opt/claw-sdl-launcher/integration/speech/captions/claw-vod-speech",
+  "type": "stdio",
+  "allowed_extensions": ["video-quality@claw-buildroot.local"]
+}

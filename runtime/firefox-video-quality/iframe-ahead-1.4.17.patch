@@ -1,0 +1,382 @@
+diff --git a/extension/manifest.json b/extension/manifest.json
+index 57c86cc..389b833 100644
+--- a/extension/manifest.json
++++ b/extension/manifest.json
+@@ -1,7 +1,7 @@
+ {
+   "manifest_version": 3,
+   "name": "Claw Video Quality",
+-  "version": "1.4.16",
++  "version": "1.4.17",
+   "description": "Hardware-accelerated denoising and upscaling for Firefox on the Claw.",
+   "default_locale": "en",
+   "icons": {
+diff --git a/package-lock.json b/package-lock.json
+index e3bc2f4..398add9 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.16",
++  "version": "1.4.17",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "claw-video-quality",
+-      "version": "1.4.16",
++      "version": "1.4.17",
+       "license": "MIT",
+       "devDependencies": {
+         "@types/firefox-webext-browser": "^143.0.1",
+diff --git a/package.json b/package.json
+index 97e375a..6e5662f 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.16",
++  "version": "1.4.17",
+   "private": true,
+   "type": "module",
+   "description": "Real-time upscaling of HTML5 videos in Firefox with FSRCNNX and Anime4K on WebGL2",
+diff --git a/src/content/ahead.ts b/src/content/ahead.ts
+index b8dba7d..bb2a176 100644
+--- a/src/content/ahead.ts
++++ b/src/content/ahead.ts
+@@ -4,7 +4,7 @@ import {openClearHls} from './clear-hls';
+ import { GeneratedCaptionPages } from './caption-pages';
+ /** A deliberately bounded path for finite, direct files Firefox can read with page-origin CORS. */
+ const RATE = 16000, HORIZON = 16, MAX_SIZE = 24 * 1024 * 1024, MAX_SECONDS = 180;
+-type Span = { start:number; end:number };
++const CORE_BLOCK = 8, CONTEXT_PAD = 0.32, MAX_PCM_WINDOW = 10;
+ type Reply = { epoch:number; id:number; text?:string; segments?:unknown; error?:string; superseded?:true };
+ const recoverableErrors=new Set([
+   'Local speech inference failed.', 'Startup timed out.', 'Local speech host disconnected.',
+@@ -12,35 +12,6 @@ const recoverableErrors=new Set([
+   'Unreadable HLS resource.', 'Audio fragment timeline mismatch.',
+ ]);
+ 
+-/** Steady broadband noise and constant tones can cross the amplitude threshold without speech. */
+-async function speech(samples:Float32Array,signal:AbortSignal):Promise<Span[]> {
+-  const spans:Span[]=[], energies:number[]=[];
+-  let first=-1,last=-1,deadline=performance.now()+3;
+-  const length=samples.length;
+-  for(let i=0;i<length;i+=320) {
+-    if(i%10240===0 && performance.now()>=deadline){
+-      await new Promise(resolve=>setTimeout(resolve,0));
+-      if(signal.aborted)return [];
+-      deadline=performance.now()+3;
+-    }
+-    const end=Math.min(i+320,length);
+-    let energy=0;
+-    for(let j=i;j<end;j++){const v=samples[j];energy+=v*v;}
+-    if(energy/320>0.000075){if(first<0)first=i;last=i+320;}
+-    if(first>=0 && end-i===320)energies.push(energy);
+-    if(first>=0 && (i-last>=6400 || i-first>=RATE*9 || i+320>=length)){
+-      const n=Math.floor((Math.min(last,length)-first)/320);
+-      if(last-first>=1920 && n>=6){
+-        const values=energies.slice(0,n).sort((a,b)=>a-b);
+-        if(values[Math.floor(n*.85)]>1.8*values[Math.floor(n*.15)])
+-          spans.push({start:first/RATE,end:Math.min(last,length)/RATE});
+-      }
+-      first=-1;energies.length=0;
+-    }
+-  }
+-  return spans;
+-}
+-
+ async function encode(samples:Float32Array,signal:AbortSignal):Promise<string> {
+   const bytes=new Uint8Array(samples.length*2), dv=new DataView(bytes.buffer);
+   let deadline=performance.now()+3;
+@@ -83,35 +54,33 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+   const valid=()=>!abort.signal.aborted && video.isConnected && video.currentSrc===url && !video.mediaKeys && (!url.startsWith('blob:') || mseValid?.(video)===true);
+   let epoch=0,id=0,ended=false,timer=0,timeout=0;
+   let track:TextTrack|null=null,nextPrune=30;
+-  let data:Float32Array,spans:Span[]=[],index=0,pages:GeneratedCaptionPages|null=null,active:{id:number;span:Span;audioStart:number;sampleCount:number}|null=null;
++  let data:Float32Array|undefined,pages:GeneratedCaptionPages|null=null;
++  let active:{id:number;coreStart:number;coreEnd:number;audioStart:number;sampleCount:number}|null=null;
+   const mse=url.startsWith('blob:')?(globalThis as typeof globalThis & {clawMseReader?:(v:HTMLVideoElement)=>Awaited<ReturnType<typeof openClearHls>>}).clawMseReader:undefined;
+   const mseRevision=mse?(globalThis as typeof globalThis & {clawMseRevision?:(v:HTMLVideoElement)=>number}).clawMseRevision:undefined;
+   let lastRevision=mseRevision?.(video) ?? -1;
+   const master=/\.m3u8(?:[?#]|$)/i.test(url)?url:null;
+-  let scanned:{buffer:ArrayBufferLike;byteOffset:number;length:number;start:number;spans:Span[]}|undefined;
+-  let reader:Awaited<ReturnType<typeof openClearHls>>|null=null, offset=0, windowEnd=0, scheduledThrough=-1;
++  let reader:Awaited<ReturnType<typeof openClearHls>>|null=null, offset=0, windowEnd=0, coveredThrough=-1;
+   let nextRefill=0,waitingForAudio=false,retryDelay=250,loading=false, requestAbort:AbortController|null=null;
+-  async function loadWindow(pos:number){
++  async function loadWindow(pos:number,blockStart:number){
+     const gen=epoch, req=new AbortController();requestAbort?.abort();requestAbort=req;loading=true;
+     try {
+-      const w=await reader!(pos,HORIZON,req.signal);
++      const w=await reader!(pos,MAX_PCM_WINDOW,req.signal).catch(e=>{
++        // A seek can land at the start of a buffered range, with no left context available.
++        if(!req.signal.aborted && gen===epoch && valid() && mse && pos<blockStart &&
++          e instanceof Error && e.name==='ClawAudioPending' && e.message==='Waiting for upcoming audio.')
++          return reader!(blockStart,MAX_PCM_WINDOW,req.signal);
++        throw e;
++      });
+       if(req.signal.aborted || gen!==epoch || !valid())return;
+-      waitingForAudio=false;retryDelay=250;data=w.pcm;offset=w.start;windowEnd=w.end;
+-      if(!scanned || scanned.buffer!==data.buffer || scanned.byteOffset!==data.byteOffset || scanned.length!==data.length || scanned.start!==offset){
+-        const found=await speech(data,req.signal);
+-        if(req.signal.aborted || gen!==epoch || !valid())return;
+-        scanned={buffer:data.buffer,byteOffset:data.byteOffset,length:data.length,start:offset,spans:found};
+-      }
+-      spans=scanned.spans.map(s=>({start:s.start+offset,end:s.end+offset})).filter(s=>
+-        s.end>pos && s.start>=scheduledThrough-.02 && (s.end<windowEnd-.4 || windowEnd>=video.duration-.15));
+-      index=0;
++      const end=Math.min(w.end,w.start+w.pcm.length/RATE);
++      nextRefill=end<=windowEnd?performance.now()+800:0;
++      waitingForAudio=false;retryDelay=250;data=w.pcm;offset=w.start;windowEnd=end;
+     } catch(e){
+       if(!req.signal.aborted && gen===epoch){
+         if(mse && e instanceof Error && e.name==='ClawAudioPending'){
+-          if(e.message==='Buffered audio updated.'){
+-            scanned=undefined;pages?.clear();
+-          }
+-          spans=[];index=0;waitingForAudio=true;nextRefill=performance.now()+retryDelay;
++          if(e.message==='Buffered audio updated.')pages?.clear();
++          data=undefined;windowEnd=0;waitingForAudio=true;nextRefill=performance.now()+retryDelay;
+           retryDelay=Math.min(retryDelay*2,2000);
+         }else fail(e instanceof Error?e.message:'Could not read the audio window.',!!master && e instanceof TypeError);
+       }
+@@ -119,7 +88,6 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+     finally{if(requestAbort===req){loading=false;requestAbort=null;}}
+   }
+   function stop(retry:boolean){if(ended)return;ended=true;requestAbort?.abort();abort.abort();clearInterval(timer);clearTimeout(timeout);
+-    scanned=undefined;
+     video.removeEventListener('seeking',seek);video.removeEventListener('loadstart',cleanStop);video.removeEventListener('encrypted',cleanStop);window.removeEventListener('pagehide',cleanStop);
+     pages?.dispose();
+     try{port.disconnect();}finally{stopTrack(retry);}
+@@ -135,9 +103,10 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+     catch{fail('Local speech host disconnected.');return;}
+     pages?.clear();
+     nextPrune=30;
+-    scheduledThrough=-1;nextRefill=0;
+-    if(reader){windowEnd=0;void loadWindow(video.currentTime).then(tick);return;}
+-    index=spans.findIndex(s=>s.end>video.currentTime);if(index<0)index=spans.length;
++    coveredThrough=-1;nextRefill=0;
++    if(reader){
++      requestAbort?.abort();requestAbort=null;loading=false;data=undefined;windowEnd=0;
++    }
+     tick();
+   }
+   function refreshAudio():boolean {
+@@ -145,7 +114,6 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+     if(revision<0 || revision===lastRevision)return false;
+     if(waitingForAudio && performance.now()<nextRefill)return true;
+     lastRevision=revision;
+-    scanned=undefined;
+     seek();
+     return true;
+   }
+@@ -158,22 +126,28 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+       nextPrune=now+1;
+     }
+     if(!pages || active || loading)return;
+-    if(waitingForAudio){if(performance.now()>=nextRefill)void loadWindow(video.currentTime).then(tick);return;}
+-    if(!data)return;
+-    while(index<spans.length && spans[index].end<=now)index++;
+-    const span=spans[index];
+-    if(!span || span.start>now+HORIZON){
+-      if(reader && windowEnd<video.duration-.15 && now+12>windowEnd && performance.now()>=nextRefill){
+-        nextRefill=performance.now()+800;
+-        void loadWindow(now).then(tick);
+-      }
++    const blockStart=Math.max(now,coveredThrough>=0?coveredThrough:now);
++    if(blockStart>now+HORIZON)return;
++    const atEnd=windowEnd>=video.duration-.15;
++    const available=windowEnd-blockStart;
++    const missing=!data || blockStart<offset-.05;
++    if(reader && (missing || (!atEnd && available<CORE_BLOCK)) && performance.now()>=nextRefill){
++      void loadWindow(Math.max(0,blockStart-CONTEXT_PAD),blockStart).then(tick);
++      return;
++    }
++    if(!data || missing || (available<CORE_BLOCK && !(atEnd?available>.15:blockStart<now+2 && available>=1.5)))return;
++    const coreEnd=Math.min(windowEnd,blockStart+CORE_BLOCK);
++    const first=Math.round((Math.max(offset,blockStart-CONTEXT_PAD)-offset)*RATE);
++    const last=Math.round((Math.min(windowEnd,coreEnd+CONTEXT_PAD)-offset)*RATE);
++    const samples=data.subarray(first,last);
++    if(samples.every(sample=>sample===0)){
++      coveredThrough=coreEnd;
++      tick();
+       return;
+     }
+-    index++;
+-    const first=Math.max(0,Math.round((span.start-offset-.10)*RATE)),last=Math.min(data.length,Math.round((span.end-offset+.12)*RATE));
+-    const current=active={id:++id,span,audioStart:offset+first/RATE,sampleCount:last-first};
++    const current=active={id:++id,coreStart:blockStart,coreEnd,audioStart:offset+first/RATE,sampleCount:samples.length};
+     const gen=epoch;
+-    void encode(data.subarray(first,last),abort.signal).then(pcm=>{
++    void encode(samples,abort.signal).then(pcm=>{
+       if(!ended && current===active && gen===epoch)port.postMessage({type:'pcm',id:current.id,epoch:gen,pcm,timing:true});
+     }).catch(()=>{if(!ended && current===active)fail('Could not send audio to the speech host.',true);});
+   }
+@@ -184,14 +158,14 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+     if(refreshAudio())return;
+     const request=active;active=null;
+     if(reply.error){fail(reply.error);return;}
+-    if(reply.superseded){index--;return;}
+-    scheduledThrough=Math.max(scheduledThrough,request.span.end);
++    if(reply.superseded)return;
++    coveredThrough=Math.max(coveredThrough,request.coreEnd);
+     const now=video.currentTime;
+     for(const cue of timedCues(reply.segments,request.audioStart,request.sampleCount,now)){
+       if(pages?.add(cue.text,cue.start,cue.end))cueAdded?.();
+     }
+-    if(reply.segments===undefined && reply.text && request.span.end>now+.15){
+-      if(pages?.add(reply.text,request.span.start,request.span.end))cueAdded?.();
++    if(reply.segments===undefined && reply.text && request.coreEnd>now){
++      if(pages?.add(reply.text,request.coreStart,request.coreEnd))cueAdded?.();
+     }
+     tick();
+   });
+@@ -204,11 +178,11 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+     timeout=window.setTimeout(()=>fail('Startup timed out.'),30000);
+     if(mse || master) {
+       reader=mse?mse(video):await openClearHls(master!,video.duration,abort.signal);
+-      await loadWindow(video.currentTime);
++      const now=video.currentTime;
++      await loadWindow(Math.max(0,now-CONTEXT_PAD),now);
+     }else{
+       data=await decode(url,abort.signal,video.duration);
+-      spans=await speech(data,abort.signal);
+-      if(!spans.length)throw Error('No speech-like intervals found in this file.');
++      windowEnd=data.length/RATE;
+     }
+     if(!valid()){cleanStop();return;}
+     clearTimeout(timeout);
+diff --git a/src/content/caption-pages.ts b/src/content/caption-pages.ts
+index 35cf437..a3d96aa 100644
+--- a/src/content/caption-pages.ts
++++ b/src/content/caption-pages.ts
+@@ -49,6 +49,7 @@ export function captionPages(text: string, start: number, end: number, fits: (li
+ 
+ interface Translation extends CaptionPage {
+   cues: VTTCue[];
++  normalized: string;
+ }
+ 
+ /** Reflow upcoming translations when the video viewport changes. */
+@@ -58,7 +59,6 @@ export class GeneratedCaptionPages {
+   private readonly video: HTMLVideoElement;
+   private readonly track: TextTrack;
+   private translations: Translation[] = [];
+-  private lastEnd = 0;
+   private width = 0;
+   private font = '';
+ 
+@@ -71,20 +71,21 @@ export class GeneratedCaptionPages {
+ 
+   add(text: string, start: number, end: number): boolean {
+     const time = this.video.currentTime;
+-    start = Math.max(start, this.lastEnd);
+-    if (end <= Math.max(start, time) || !text.trim()) return false;
++    text = text.trim();
++    if (!(end > Math.max(start, time)) || !text) return false;
+     this.translations = this.translations.filter(item => item.end > time);
+-    const translation = { text, start, end, cues: [] };
++    const normalized = text.replace(/\s+/gu, ' ').toLowerCase();
++    if (this.translations.some(item => item.normalized === normalized &&
++      item.start <= end + 0.6 && start <= item.end + 0.6)) return false;
++    const translation = { text, start, end, normalized, cues: [] };
+     this.place(translation);
+     this.translations.push(translation);
+-    this.lastEnd = end;
+     return true;
+   }
+ 
+   clear(): void {
+     for (const cue of Array.from(this.track.cues ?? [])) this.track.removeCue(cue);
+     this.translations = [];
+-    this.lastEnd = 0;
+   }
+ 
+   dispose(): void {
+diff --git a/src/content/timed-cues.ts b/src/content/timed-cues.ts
+index d7c4721..bba1b4c 100644
+--- a/src/content/timed-cues.ts
++++ b/src/content/timed-cues.ts
+@@ -18,7 +18,7 @@ export function timedCues(segments: unknown, audioStart: number, sampleCount: nu
+         startSample < 0 || endSample <= startSample || endSample > sampleCount) continue;
+     const start = audioStart + startSample / SAMPLE_RATE;
+     const end = audioStart + endSample / SAMPLE_RATE;
+-    if (end > now + 0.15) cues.push({ text, start, end });
++    if (end > now) cues.push({ text, start, end });
+   }
+   return cues.sort((a, b) => a.start - b.start);
+ }
+diff --git a/test/unit/caption-pages.test.ts b/test/unit/caption-pages.test.ts
+index 7ff5267..5198815 100644
+--- a/test/unit/caption-pages.test.ts
++++ b/test/unit/caption-pages.test.ts
+@@ -1,6 +1,6 @@
+ import assert from 'node:assert/strict';
+ import test from 'node:test';
+-import { captionPages } from '../../src/content/caption-pages.ts';
++import { captionPages, GeneratedCaptionPages } from '../../src/content/caption-pages.ts';
+ 
+ test('long generated captions keep every word in consecutive two-line pages', () => {
+   const text = 'We have to leave the station. Tell the others to wait at the dock until the ship comes back.';
+@@ -31,3 +31,37 @@ test('short captions and the original playback interval are retained', () => {
+   assert.deepEqual(captionPages(' ', 1, 2, () => true), []);
+   assert.deepEqual(captionPages('Hold.', 1, 1, () => true), []);
+ });
++
++test('generated cues preserve distinct overlaps and deduplicate padded edge cues', t => {
++  function cue(startTime: number, endTime: number, text: string) {
++    return { startTime, endTime, text };
++  }
++  const globals = {
++    document: { createElement: () => ({ getContext: () => null }) },
++    ResizeObserver: class { observe() {} },
++    VTTCue: cue,
++  };
++  for (const [key, value] of Object.entries(globals)) {
++    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
++    Object.defineProperty(globalThis, key, { configurable: true, value });
++    t.after(() => {
++      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
++      else Reflect.deleteProperty(globalThis, key);
++    });
++  }
++  const cues: ReturnType<typeof cue>[] = [];
++  const video = { currentTime: 7, clientWidth: 640, clientHeight: 360, videoWidth: 640, videoHeight: 360 };
++  const track = { addCue: (entry: ReturnType<typeof cue>) => cues.push(entry) };
++  const pages = new GeneratedCaptionPages(video as HTMLVideoElement, track as unknown as TextTrack);
++
++  assert.equal(pages.add('Hold on', 7.7, 8.3), true);
++  assert.equal(pages.add('Keep going', 7.9, 8.1), true);
++  assert.equal(pages.add('  HOLD   ON  ', 8, 8.4), false);
++  assert.equal(pages.add('Hold on', 8.8, 9), false);
++  assert.equal(pages.add('Hold on', 9, 9.5), true);
++  assert.deepEqual(cues, [
++    cue(7.7, 8.3, 'Hold on'),
++    cue(7.9, 8.1, 'Keep going'),
++    cue(9, 9.5, 'Hold on'),
++  ]);
++});
+diff --git a/test/unit/timed-captions.test.ts b/test/unit/timed-captions.test.ts
+index e42a34e..1fd5567 100644
+--- a/test/unit/timed-captions.test.ts
++++ b/test/unit/timed-captions.test.ts
+@@ -13,12 +13,13 @@ test('keeps partially elapsed cues, rejects expired and invalid cues, and sorts
+     {text:'outside',startSample:65000,endSample:97000},
+     {text:'negative',startSample:-5,endSample:7000},
+     {text:'early',startSample:16000,endSample:25000},
+-    {text:'too little left',startSample:24000,endSample:42400},
++    {text:'just expired',startSample:24000,endSample:40000},
++    {text:'nearly finished',startSample:24000,endSample:42400},
+     {text:'still speaking',startSample:32000,endSample:45600},
+     {text:'first',startSample:48000,endSample:58000}
+   ],10,96000,12.5);
+-  assert.deepEqual(r.map(c=>c.text),['still speaking','first','later']);
+-  assert.deepEqual(r[0],{text:'still speaking',start:12,end:12.85});
++  assert.deepEqual(r.map(c=>c.text),['nearly finished','still speaking','first','later']);
++  assert.deepEqual(r[1],{text:'still speaking',start:12,end:12.85});
+   assert.deepEqual(timedCues(null,10,96000,9),[]);
+ });
+ 

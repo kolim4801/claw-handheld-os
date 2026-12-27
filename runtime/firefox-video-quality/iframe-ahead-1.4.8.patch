@@ -1,0 +1,377 @@
+diff --git a/extension/generated-captions.css b/extension/generated-captions.css
+new file mode 100644
+index 0000000..0bf3f86
+--- /dev/null
++++ b/extension/generated-captions.css
+@@ -0,0 +1,10 @@
++/* The marker exists only while this video's generated track owns the subtitle display. */
++video[data-claw-generated-captions]::cue,
++video[data-claw-generated-captions] + canvas[data-video-upscaler] + [data-claw-captions] > span {
++  color: white !important;
++  background-color: transparent !important;
++  text-shadow: -1px -1px 0 black, 0 -1px 0 black, 1px -1px 0 black,
++               -1px 0 0 black, 1px 0 0 black,
++               -1px 1px 0 black, 0 1px 0 black, 1px 1px 0 black,
++               0 1px 2px black !important;
++}
+diff --git a/extension/manifest.json b/extension/manifest.json
+index 872757b..e3fb507 100644
+--- a/extension/manifest.json
++++ b/extension/manifest.json
+@@ -1,7 +1,7 @@
+ {
+   "manifest_version": 3,
+   "name": "Claw Video Quality",
+-  "version": "1.4.7",
++  "version": "1.4.8",
+   "description": "Hardware-accelerated denoising and upscaling for Firefox on the Claw.",
+   "default_locale": "en",
+   "icons": {
+@@ -30,7 +30,10 @@
+         "content.js"
+       ],
+       "all_frames": true,
+-      "run_at": "document_idle"
++      "run_at": "document_idle",
++      "css": [
++        "generated-captions.css"
++      ]
+     }
+   ],
+   "action": {
+diff --git a/package-lock.json b/package-lock.json
+index a122f8f..1215745 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.7",
++  "version": "1.4.8",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "claw-video-quality",
+-      "version": "1.4.7",
++      "version": "1.4.8",
+       "license": "MIT",
+       "devDependencies": {
+         "@types/firefox-webext-browser": "^143.0.1",
+diff --git a/package.json b/package.json
+index 56480d5..362b1ba 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.7",
++  "version": "1.4.8",
+   "private": true,
+   "type": "module",
+   "description": "Real-time upscaling of HTML5 videos in Firefox with FSRCNNX and Anime4K on WebGL2",
+diff --git a/src/content/ahead.ts b/src/content/ahead.ts
+index eb2c453..eeb77f9 100644
+--- a/src/content/ahead.ts
++++ b/src/content/ahead.ts
+@@ -66,7 +66,7 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+   const mse=url.startsWith('blob:')?(globalThis as typeof globalThis & {clawMseReader?:(v:HTMLVideoElement)=>Awaited<ReturnType<typeof openClearHls>>}).clawMseReader:undefined;
+   const master=/\.m3u8(?:[?#]|$)/i.test(url)?url:null;
+   let reader:Awaited<ReturnType<typeof openClearHls>>|null=null, offset=0, windowEnd=0, scheduledThrough=-1;
+-  let loading=false, requestAbort:AbortController|null=null;
++  let nextRefill=0,loading=false, requestAbort:AbortController|null=null;
+   async function loadWindow(pos:number){
+     const gen=epoch, req=new AbortController();requestAbort?.abort();requestAbort=req;loading=true;
+     try {
+@@ -95,7 +95,7 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+       seekTimeout=window.setTimeout(resume,3000);
+     }
+     if(track)for(const c of Array.from(track.cues||[]))track.removeCue(c);
+-    scheduledThrough=-1;
++    scheduledThrough=-1;nextRefill=0;
+     if(reader){windowEnd=0;void loadWindow(video.currentTime).then(tick);return;}
+     index=spans.findIndex(s=>s.end>video.currentTime);if(index<0)index=spans.length;
+     tick();
+@@ -109,7 +109,10 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+     if(seekPriming && (!span || span.start>now+2.5))resume();
+     if(!span || span.start>now+HORIZON){
+       primed=true;resume();
+-      if(reader && windowEnd<video.duration-.15 && now+12>windowEnd)void loadWindow(now).then(tick);
++      if(reader && windowEnd<video.duration-.15 && now+12>windowEnd && performance.now()>=nextRefill){
++        nextRefill=performance.now()+800;
++        void loadWindow(now).then(tick);
++      }
+       return;
+     }
+     active={id:++id,span};index++;scheduledThrough=span.end;
+diff --git a/src/content/captions.ts b/src/content/captions.ts
+index 71f0947..e79d00e 100644
+--- a/src/content/captions.ts
++++ b/src/content/captions.ts
+@@ -17,6 +17,7 @@ export class PlayerCaptions {
+   private stopAhead:(()=>void)|null=null;
+   private file: HTMLTrackElement | null = null;
+   private selected: TextTrack | null = null;
++  private generated:TextTrack|null=null;
+   private saved = new Map<TextTrack,TextTrackMode>();
+   private observed = new Set<TextTrack>();
+   private generation = 0;
+@@ -69,8 +70,9 @@ export class PlayerCaptions {
+       this.reset();
+       return;
+     }
+-    if (!this.selected || !isOnDemand(this.video)) { this.draw(''); return; }
++    if (!this.selected || !isOnDemand(this.video)) { this.video.removeAttribute('data-claw-generated-captions');this.draw(''); return; }
+     const tracks = Array.from(this.video.textTracks).filter(t => caption(t) && t.mode==='showing');
++    this.video.toggleAttribute('data-claw-generated-captions', tracks.length===1 && tracks[0]===this.generated);
+     for (const t of this.observed) if (!tracks.includes(t)) {
+       t.removeEventListener('cuechange',this.update);
+       this.observed.delete(t);
+@@ -92,6 +94,7 @@ export class PlayerCaptions {
+   };
+ 
+   private restore() {
++    this.generated=null;this.video.removeAttribute('data-claw-generated-captions');
+     this.file?.remove();
+     this.file=null;
+     for (const [t,mode] of this.saved) {
+@@ -126,7 +129,7 @@ export class PlayerCaptions {
+       this.restore();
+       const f=document.createElement('track');
+       f.kind='subtitles';f.label='Claw ahead English';f.srclang='en';
+-      this.video.append(f);this.file=f;this.select(f.track);return f.track;
++      this.video.append(f);this.file=f;this.generated=f.track;this.select(f.track);return f.track;
+     },()=>{this.stopAhead=null;if(this.file?.label==='Claw ahead English')this.restore();},s=>this.notify(s));
+   }
+ 
+diff --git a/src/content/clear-hls.ts b/src/content/clear-hls.ts
+index 1c56742..b21e927 100644
+--- a/src/content/clear-hls.ts
++++ b/src/content/clear-hls.ts
+@@ -39,11 +39,35 @@ export function scale(init:Uint8Array){
+    if(d.getUint8(b)!==0 || d.getUint32(b+4)!==1 || d.getUint32(b+16)!==65536)deny('Unsupported edit list.');
+    priming=d.getInt32(b+12)/scale;if(priming<0 || priming>.15)deny('Unsupported initial audio edit.');
+  }
+- return {scale,priming};
++ const mvex=one(d,moov,'mvex'),trex=one(d,mvex,'trex');
++ return {scale,priming,defaultDuration:d.getUint32(trex.start+12)};
++
+ }
+ export function fragmentTime(chunk:Uint8Array,scale:number){const d=new DataView(chunk.buffer),moof=one(d,{start:0,end:d.byteLength},'moof'),traf=one(d,moof,'traf'),b=one(d,traf,'tfdt');
+  if(['senc','saiz','saio','uuid'].some(n=>boxes(d,traf,n).length) || boxes(d,traf,'sgpd').some(b=>d.getUint32(b.start+4)===0x73656967))deny('Encrypted or unsupported auxiliary fragment data.');
+  return (d.getUint8(b.start)===1?Number(d.getBigUint64(b.start+4)):d.getUint32(b.start+4))/scale;}
++/** Sample duration in the track timescale. AAC truns may use tfhd or trex defaults. */
++export function fragmentDuration(chunk:Uint8Array,info:ReturnType<typeof scale>):number {
++  const d=new DataView(chunk.buffer,chunk.byteOffset,chunk.byteLength);
++  const traf=one(d,one(d,{start:0,end:d.byteLength},'moof'),'traf');
++  const tfhd=one(d,traf,'tfhd'),flags=d.getUint32(tfhd.start)&0xffffff;
++  let hd=tfhd.start+8+(flags&1?8:0)+(flags&2?4:0);
++  if(flags&8 && hd+4>tfhd.end)deny('Truncated fragment defaults.');
++  const fallback=flags&8?d.getUint32(hd):info.defaultDuration;
++  let ticks=0,total=0;
++  for(const trun of boxes(d,traf,'trun')){
++    const f=d.getUint32(trun.start)&0xffffff,count=d.getUint32(trun.start+4);
++    let at=trun.start+8+(f&1?4:0)+(f&4?4:0);
++    const stride=[0x100,0x200,0x400,0x800].filter(bit=>f&bit).length*4;
++    total+=count;
++    if(total>8192 || at+count*stride>trun.end || (!(f&0x100) && !fallback))deny('Unsupported sample duration.');
++    if(f&0x100){for(let i=0;i<count;i++,at+=stride)ticks+=d.getUint32(at);}
++    else ticks+=count*fallback;
++  }
++  const seconds=ticks/info.scale;
++  if(!(seconds>0 && seconds<=32))deny('Unsupported audio fragment duration.');
++  return seconds;
++}
+ export async function openClearHls(master:string,videoDuration:number,signal:AbortSignal){
+   const m=lines(await bytes(master,signal,512_000)),audio=m.filter(l=>l.startsWith('#EXT-X-MEDIA:') && attr(l,'TYPE')==='AUDIO');
+   const group=attr(audio[0]||'','GROUP-ID'),path=attr(audio[0]||'','URI'),variants=m.filter(l=>l.startsWith('#EXT-X-STREAM-INF:'));
+diff --git a/src/content/fragment-cache.ts b/src/content/fragment-cache.ts
+new file mode 100644
+index 0000000..02f433b
+--- /dev/null
++++ b/src/content/fragment-cache.ts
+@@ -0,0 +1,20 @@
++export interface Fragment {time:number;end:number;offset:number;bytes:Uint8Array}
++export interface FragmentCache {fragments:Fragment[];total:number}
++const EPS=.0001;
++
++/** Remove whole appends if any of their samples might have been evicted or replaced. */
++export function evict(cache:FragmentCache,lo:number,hi:number):void{
++  cache.fragments=cache.fragments.filter(f=>f.end<=lo+EPS || f.time>=hi-EPS);
++  cache.total=cache.fragments.reduce((sum,f)=>sum+f.bytes.byteLength,0);
++}
++export function remember(cache:FragmentCache,f:Fragment,position:number):void{
++  evict(cache,f.time,f.end);
++  cache.fragments.push(f);cache.total+=f.bytes.byteLength;
++  // Preserve the playhead and near future. A far-ahead preload must not displace current speech.
++  const penalty=(x:Fragment)=>x.end<=position?1e6+position-x.end:Math.max(0,x.time-position);
++  while(cache.fragments.length>96 || cache.total>2_500_000){
++    let worst=0;
++    for(let i=1;i<cache.fragments.length;i++)if(penalty(cache.fragments[i])>penalty(cache.fragments[worst]))worst=i;
++    cache.total-=cache.fragments[worst].bytes.byteLength;cache.fragments.splice(worst,1);
++  }
++}
+diff --git a/src/content/mse-early.ts b/src/content/mse-early.ts
+index f7960f9..51b2bf4 100644
+--- a/src/content/mse-early.ts
++++ b/src/content/mse-early.ts
+@@ -1,15 +1,19 @@
+ /** Registered only on a user-armed frame origin. Firefox exports these wrappers into the
+  * page's MAIN world, keeping the capture state in the extension's isolated world. */
+-import {fragmentTime,scale} from './clear-hls';
++import {evict,remember,type Fragment} from './fragment-cache';
++import {fragmentTime,fragmentDuration,scale} from './clear-hls';
+ declare function XPCNativeWrapper<T extends object>(v:T):T;
+ declare function exportFunction<T extends Function>(fn:T,scope:object):T;
+-type Fragment={time:number;bytes:Uint8Array};
+-interface AudioState {sb:SourceBuffer; init?:Uint8Array; info?:ReturnType<typeof scale>; fragments:Fragment[];total:number}
++
++interface AudioState {sb:SourceBuffer; init?:Uint8Array; info?:ReturnType<typeof scale>; fragments:Fragment[];total:number;revision:number;window?:{start:number;end:number;video:HTMLVideoElement}}
+ interface SourceState {blocked:boolean; audio?:AudioState}
+ const page=(window as unknown as {wrappedJSObject:Window & typeof globalThis}).wrappedJSObject;
+ const owners=new WeakMap<MediaSource,SourceState>(), byUrl=new Map<string,MediaSource>(), buffers=new WeakMap<SourceBuffer,SourceState>();
+ let granted=false;let captured:SourceState|undefined;
+-const MAX=2_500_000;
++function invalidateWindow(a:AudioState,lo:number,hi:number){
++  const w=a.window;
++  if(w && hi>Math.max(w.start,w.video.currentTime)+.0001 && lo<w.end-.0001)a.revision++;
++}
+ function block(s:SourceState){s.blocked=true;s.audio=undefined;}
+ const undo:(()=>void)[]=[];
+ function wrap(obj:object,name:string,fn:(old:Function,self:unknown,args:unknown[])=>unknown){
+@@ -42,16 +46,27 @@ function install(){
+     const raw=Reflect.apply(old,self,args) as SourceBuffer,sb=XPCNativeWrapper(raw),s=source(self as MediaSource);
+     if(typeof args[0]!=='string'){block(s);return raw;}
+     if(/^audio\/mp4\s*;\s*codecs\s*=\s*"?mp4a\.40\.2"?\s*$/i.test(args[0]) && !s.audio && !s.blocked)
+-      s.audio={sb,fragments:[],total:0};
++      s.audio={sb,fragments:[],total:0,revision:0};
+     else if(!/^video\/mp4\s*;\s*codecs\s*=\s*"?avc[13]\.[a-f\d]+"?\s*$/i.test(args[0]))block(s);
+     buffers.set(sb,s);return raw;
+   });
+   for(const name of ['setLiveSeekableRange','removeSourceBuffer'])wrap(page.MediaSource.prototype,name,(old,self,args)=>{
+     const out=Reflect.apply(old,self,args);block(source(self as MediaSource));return out;
+   });
+-  for(const name of ['changeType','remove','abort'])wrap(page.SourceBuffer.prototype,name,(old,self,args)=>{
++  for(const name of ['changeType','abort'])wrap(page.SourceBuffer.prototype,name,(old,self,args)=>{
+     const out=Reflect.apply(old,self,args);const s=buffers.get(XPCNativeWrapper(self as SourceBuffer));if(s && s.audio?.sb===XPCNativeWrapper(self as SourceBuffer))block(s);return out;
+   });
++  wrap(page.SourceBuffer.prototype,'remove',(old,self,args)=>{
++    const result=Reflect.apply(old,self,args);
++    const sb=XPCNativeWrapper(self as SourceBuffer),s=buffers.get(sb),a=s?.audio;
++    if(s && a?.sb===sb){
++      const [lo,hi]=args;
++      if(typeof lo!=='number' || typeof hi!=='number' || !(lo>=0 && hi>lo)){block(s);return result;}
++      // Stop offering affected samples as soon as the real player accepts the eviction.
++      invalidateWindow(a,lo,hi);evict(a,lo,hi);
++    }
++    return result;
++  });
+   wrap(page.SourceBuffer.prototype,'appendBuffer',(old,self,args)=>{
+     const result=Reflect.apply(old,self,args);
+     try {
+@@ -61,7 +76,8 @@ function install(){
+       if(visible.length!==1 || visible[0].mediaKeys || owners.get(byUrl.get(visible[0].currentSrc)!)!==s)return result;
+       if(captured && captured!==s)block(captured);
+       captured=s;
+-      if(sb.mode!=='segments' || sb.timestampOffset!==0 || sb.appendWindowStart!==0 || sb.appendWindowEnd!==Infinity){block(s);return result;}
++      const offset=sb.timestampOffset;
++      if(sb.mode!=='segments' || !Number.isFinite(offset) || Math.abs(offset)>30 || sb.appendWindowStart!==0 || sb.appendWindowEnd!==Infinity){block(s);return result;}
+       const input=args[0] as ArrayBuffer|ArrayBufferView;
+       const view=ArrayBuffer.isView(input)?new Uint8Array(input.buffer,input.byteOffset,input.byteLength):new Uint8Array(input as ArrayBuffer);
+       if(!view.length || view.length>512000){block(s);return result;}
+@@ -74,12 +90,11 @@ function install(){
+         try{
+           if(!a.init){a.info=scale(copy);a.init=copy;return;}
+           if(!a.info)return;
+-          const time=Math.max(0,fragmentTime(copy,a.info.scale)-a.info.priming);
+-          if(!Number.isFinite(time) || a.fragments.some(f=>f.time===time)){block(s);return;}
+-          a.fragments.push({time,bytes:copy});a.total+=copy.length;
+-          while(a.total>MAX || a.fragments.length>12){
+-            const f=a.fragments.shift()!;a.total-=f.bytes.length;
+-          }
++          const time=Math.max(0,fragmentTime(copy,a.info.scale)-a.info.priming)+offset;
++          const end=time+fragmentDuration(copy,a.info);
++          if(!Number.isFinite(time) || !Number.isFinite(end)){block(s);return;}
++          if(a.fragments.some(f=>f.end>time+.0001 && f.time<end-.0001))invalidateWindow(a,time,end);
++          remember(a,{time,end,offset,bytes:copy},visible[0].currentTime);
+         }catch{block(s);}
+       },{once:true});
+     }catch{const state=buffers.get(XPCNativeWrapper(self as SourceBuffer));if(state)block(state);}
+@@ -117,29 +132,40 @@ function install(){
+       return 'The source or timeline changed during confirmation.';
+     title={video,media:m,duration,route};return 'Confirmed this video is prerecorded. Alt+Shift+Z starts generated subtitles.';
+   };
++  let reading:{video:HTMLVideoElement;audio:AudioState;revision:number}|undefined;
+   const api=(video:HTMLVideoElement)=>{
+     const m=byUrl.get(video.currentSrc),s=m && owners.get(m);
+     if(!m)throw Error('The playing video has no observed MediaSource association.');
+     if(!s?.audio?.init || s.blocked)throw Error('The playing source has no validated clear audio initialization.');
+     if(!supported(video))throw Error('For this still-loading video, confirm it is prerecorded with Alt+Shift+K.');
++    reading={video,audio:s.audio,revision:s.audio.revision};
+     return async(pos:number,horizon:number,signal:AbortSignal)=>{
+       const a=s.audio;if(signal.aborted || s.blocked || !supported(video) || byUrl.get(video.currentSrc)!==m || !a?.init || video.mediaKeys)throw Error('Buffered source changed.');
+       const fs=[...a.fragments].sort((a,b)=>a.time-b.time),range=a.sb.buffered;
+       const r=Array.from({length:range.length},(_,i)=>[range.start(i),range.end(i)]).find(([start,end])=>start<=pos+.10 && end>pos);
+       if(!r)throw Error('This position is outside the available audio buffer.');
+-      const selected=fs.filter((f,i)=>f.time<Math.min(r[1],pos+horizon) && (fs[i+1]?.time??r[1])>pos);
++      const selected=fs.filter(f=>f.time<Math.min(r[1],pos+horizon) && f.end>pos && f.time<r[1] && f.end>r[0]);
++      // Concatenate only continuous fragments with identical offset and fully retained samples.
++      for(let i=1;i<selected.length;i++){
++        if(selected[i].offset!==selected[i-1].offset || Math.abs(selected[i].time-selected[i-1].end)>.012){selected.length=i;break;}
++      }
+       if(!selected.length || selected[0].time>pos+.1)throw Error('Audio was appended before capture or was evicted.');
+       const parts=[a.init,...selected.map(x=>x.bytes)],all=new Uint8Array(parts.reduce((n,x)=>n+x.length,0));let at=0;
+       for(const p of parts){all.set(p,at);at+=p.length;}
++      const revision=a.revision;
++      a.window={start:selected[0].time,end:selected[selected.length-1].end,video};
+       const audio=await new OfflineAudioContext(1,1,16000).decodeAudioData(all.buffer);
+       const start=selected[0].time,end=start+audio.duration;
+-      const expected=Math.min(fs[fs.indexOf(selected[selected.length-1])+1]?.time??r[1],r[1]);
+-      if(signal.aborted || s.blocked || Math.abs(end-expected)>.13 || audio.duration>36 || audio.numberOfChannels>2)throw Error('Buffered audio timeline mismatch.');
++      const expected=selected[selected.length-1].end;
++      if(signal.aborted || s.blocked || a.revision!==revision || Math.abs(end-expected)>.13 || audio.duration>36 || audio.numberOfChannels>2)throw Error('Buffered audio timeline mismatch.');
+       const pcm=audio.getChannelData(0).slice();if(audio.numberOfChannels===2){const right=audio.getChannelData(1);for(let i=0;i<pcm.length;i++)pcm[i]=(pcm[i]+right[i])*.5;}
+-      return {start,end,pcm};
++      const first=Math.max(0,Math.ceil((r[0]-start)*16000));
++      const last=Math.min(pcm.length,Math.floor((r[1]-start)*16000));
++      if(first>=last)throw Error('The remaining audio was evicted.');
++      return {start:start+first/16000,end:start+last/16000,pcm:pcm.subarray(first,last)};
+     };
+   };
+-  Object.assign(globalThis,{clawMseReader:api,clawMseValid:supported,clawConfirmMse:confirm});
++  Object.assign(globalThis,{clawMseReader:api,clawMseValid:(v:HTMLVideoElement)=>supported(v) && (!reading || reading.video!==v || reading.audio.revision===reading.revision),clawConfirmMse:confirm});
+ }
+ if(window!==window.top && page.MediaSource){
+   // The registration matches a hostname. The browser-owned sender URL checks the exact
+diff --git a/test/unit/fragment-cache.test.ts b/test/unit/fragment-cache.test.ts
+new file mode 100644
+index 0000000..dd12636
+--- /dev/null
++++ b/test/unit/fragment-cache.test.ts
+@@ -0,0 +1,26 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import {evict,remember,type FragmentCache} from '../../src/content/fragment-cache.ts';
++
++const packet=(time:number,end:number,offset=-.101,size=1000)=>({time,end,offset,bytes:new Uint8Array(size)});
++test('prefix eviction and mid-range cuts drop affected whole fragments only',()=>{
++  const cache:FragmentCache={fragments:[],total:0};
++  for(let i=0;i<5;i++)remember(cache,packet(i*8,(i+1)*8),16);
++  evict(cache,0,8);evict(cache,22,25);
++  assert.deepEqual(cache.fragments.map(f=>f.time),[8,32]);assert.equal(cache.total,2000);
++});
++test('timestamp-offset overlap drops old samples and retains the replacement once',()=>{
++  const cache:FragmentCache={fragments:[],total:0};
++  remember(cache,packet(8,16),8);remember(cache,packet(7.9,15.9,-.201),8);
++  remember(cache,packet(7.9,15.9,-.201),8);
++  assert.deepEqual(cache.fragments.map(f=>f.offset),[-.201]);assert.equal(cache.total,1000);
++});
++test('sixteen realistic appends retain the playhead; hard byte limit sheds distant preload',()=>{
++  const cache:FragmentCache={fragments:[],total:0};
++  for(let i=0;i<16;i++)remember(cache,packet(i*8,(i+1)*8,-.101,128000),4);
++  assert.equal(cache.fragments.length,16);assert.equal(cache.total,2048000);
++  for(let i=16;i<40;i++)remember(cache,packet(i*8,(i+1)*8,-.101,128000),4);
++  assert.ok(cache.total<=2500000);assert.ok(cache.fragments.some(f=>f.time===0));assert.ok(cache.fragments.some(f=>f.time===16));
++  remember(cache,packet(320,328,-.101,128000),322);
++  assert.ok(cache.fragments.some(f=>f.time===320));
++});

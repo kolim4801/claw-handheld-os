@@ -1,0 +1,5 @@
+/* The Firefox controller only reveals the pointer after movement. */
+:root[data-claw-browser-cursor="hidden"],
+:root[data-claw-browser-cursor="hidden"] * {
+  cursor: none !important;
+}

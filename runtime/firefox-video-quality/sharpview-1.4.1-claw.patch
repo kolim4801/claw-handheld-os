@@ -1,0 +1,515 @@
+diff --git a/extension/_locales/de/messages.json b/extension/_locales/de/messages.json
+index 436310e..7bdc3fc 100644
+--- a/extension/_locales/de/messages.json
++++ b/extension/_locales/de/messages.json
+@@ -107,5 +107,17 @@
+   "onboardingGrant": { "message": "Zugriff auf Websites erlauben" },
+   "onboardingGranted": { "message": "Zugriff erlaubt. Tabs mit geöffneten Videos neu laden: Das Upscaling startet automatisch." },
+   "onboardingDenied": { "message": "Berechtigung verweigert: Ohne Zugriff auf Websites kann die Erweiterung die Videos nicht sehen." },
+-  "onboardingDrm": { "message": "DRM-geschützte Videos (Netflix, Prime Video, Disney+…) können nicht verarbeitet werden." }
++  "onboardingDrm": { "message": "DRM-geschützte Videos (Netflix, Prime Video, Disney+…) können nicht verarbeitet werden." },
++  "optionsClawVideo": {
++    "message": "Videofilter"
++  },
++  "optionsSourceDenoise": {
++    "message": "Feines Rauschen vor dem Skalieren reduzieren"
++  },
++  "optionsSupersample4k": {
++    "message": "Intern mit bis zu 4K rendern"
++  },
++  "optionsSupersample4kHelp": {
++    "message": "Große Videoplayer behalten ihre Größe. Bei zu hoher GPU-Last sinkt die interne Auflösung."
++  }
+ }
+diff --git a/extension/_locales/en/messages.json b/extension/_locales/en/messages.json
+index ddb8138..2ff03dd 100644
+--- a/extension/_locales/en/messages.json
++++ b/extension/_locales/en/messages.json
+@@ -107,5 +107,17 @@
+   "onboardingGrant": { "message": "Grant access to sites" },
+   "onboardingGranted": { "message": "Access granted. Reload tabs with open videos: upscaling starts automatically." },
+   "onboardingDenied": { "message": "Permission denied: without access to sites the extension cannot see the videos." },
+-  "onboardingDrm": { "message": "DRM-protected videos (Netflix, Prime Video, Disney+…) cannot be processed." }
++  "onboardingDrm": { "message": "DRM-protected videos (Netflix, Prime Video, Disney+…) cannot be processed." },
++  "optionsClawVideo": {
++    "message": "Video filters"
++  },
++  "optionsSourceDenoise": {
++    "message": "Reduce fine noise before scaling"
++  },
++  "optionsSupersample4k": {
++    "message": "Render internally at up to 4K"
++  },
++  "optionsSupersample4kHelp": {
++    "message": "Large video players keep their original size. The filter reduces the internal resolution if the GPU falls behind."
++  }
+ }
+diff --git a/extension/_locales/es/messages.json b/extension/_locales/es/messages.json
+index fce6e45..62133dc 100644
+--- a/extension/_locales/es/messages.json
++++ b/extension/_locales/es/messages.json
+@@ -107,5 +107,17 @@
+   "onboardingGrant": { "message": "Conceder acceso a los sitios" },
+   "onboardingGranted": { "message": "Acceso concedido. Recarga las pestañas con vídeos abiertos: el escalado se inicia automáticamente." },
+   "onboardingDenied": { "message": "Permiso denegado: sin acceso a los sitios, la extensión no puede ver los vídeos." },
+-  "onboardingDrm": { "message": "Los vídeos protegidos con DRM (Netflix, Prime Video, Disney+…) no se pueden procesar." }
++  "onboardingDrm": { "message": "Los vídeos protegidos con DRM (Netflix, Prime Video, Disney+…) no se pueden procesar." },
++  "optionsClawVideo": {
++    "message": "Filtros de vídeo"
++  },
++  "optionsSourceDenoise": {
++    "message": "Reduce el ruido fino antes de escalar"
++  },
++  "optionsSupersample4k": {
++    "message": "Procesa el vídeo internamente hasta 4K"
++  },
++  "optionsSupersample4kHelp": {
++    "message": "Los reproductores grandes conservan su tamaño. El filtro reduce la resolución interna si la GPU no sigue el ritmo."
++  }
+ }
+diff --git a/extension/_locales/fr/messages.json b/extension/_locales/fr/messages.json
+index a530058..195d00b 100644
+--- a/extension/_locales/fr/messages.json
++++ b/extension/_locales/fr/messages.json
+@@ -107,5 +107,17 @@
+   "onboardingGrant": { "message": "Autoriser l’accès aux sites" },
+   "onboardingGranted": { "message": "Accès autorisé. Rechargez les onglets contenant des vidéos : l’upscaling démarre automatiquement." },
+   "onboardingDenied": { "message": "Autorisation refusée : sans accès aux sites, l’extension ne peut pas voir les vidéos." },
+-  "onboardingDrm": { "message": "Les vidéos protégées par DRM (Netflix, Prime Video, Disney+…) ne peuvent pas être traitées." }
++  "onboardingDrm": { "message": "Les vidéos protégées par DRM (Netflix, Prime Video, Disney+…) ne peuvent pas être traitées." },
++  "optionsClawVideo": {
++    "message": "Filtres vidéo"
++  },
++  "optionsSourceDenoise": {
++    "message": "Réduire le bruit fin avant la mise à l’échelle"
++  },
++  "optionsSupersample4k": {
++    "message": "Calculer l’image en interne jusqu’en 4K"
++  },
++  "optionsSupersample4kHelp": {
++    "message": "Les grands lecteurs conservent leurs dimensions. Le filtre réduit la résolution interne si le GPU prend du retard."
++  }
+ }
+diff --git a/extension/_locales/it/messages.json b/extension/_locales/it/messages.json
+index 497cd7f..bf74838 100644
+--- a/extension/_locales/it/messages.json
++++ b/extension/_locales/it/messages.json
+@@ -107,5 +107,17 @@
+   "onboardingGrant": { "message": "Concedi accesso ai siti" },
+   "onboardingGranted": { "message": "Accesso concesso. Ricarica le schede con video aperte: l'upscaling parte da solo." },
+   "onboardingDenied": { "message": "Permesso negato: senza accesso ai siti l'estensione non può vedere i video." },
+-  "onboardingDrm": { "message": "I video protetti da DRM (Netflix, Prime Video, Disney+…) non possono essere elaborati." }
++  "onboardingDrm": { "message": "I video protetti da DRM (Netflix, Prime Video, Disney+…) non possono essere elaborati." },
++  "optionsClawVideo": {
++    "message": "Filtri video"
++  },
++  "optionsSourceDenoise": {
++    "message": "Riduci il rumore fine prima del ridimensionamento"
++  },
++  "optionsSupersample4k": {
++    "message": "Elabora internamente fino a 4K"
++  },
++  "optionsSupersample4kHelp": {
++    "message": "I lettori video grandi mantengono le proprie dimensioni. Il filtro riduce la risoluzione interna se la GPU non tiene il passo."
++  }
+ }
+diff --git a/extension/manifest.json b/extension/manifest.json
+index 271259f..0a18caa 100644
+--- a/extension/manifest.json
++++ b/extension/manifest.json
+@@ -1,8 +1,8 @@
+ {
+   "manifest_version": 3,
+-  "name": "__MSG_extName__",
+-  "version": "1.4.1",
+-  "description": "__MSG_extDescription__",
++  "name": "Claw Video Quality",
++  "version": "1.4.2",
++  "description": "Hardware-accelerated denoising and upscaling for Firefox on the Claw.",
+   "default_locale": "en",
+   "icons": {
+     "48": "icons/icon.svg",
+@@ -74,7 +74,7 @@
+   },
+   "browser_specific_settings": {
+     "gecko": {
+-      "id": "sharpview-fsr-video-upscaler@skateddu",
++      "id": "video-quality@claw-buildroot.local",
+       "strict_min_version": "140.0",
+       "data_collection_permissions": {
+         "required": [
+diff --git a/extension/options.html b/extension/options.html
+index 6b9d366..2db22d1 100644
+--- a/extension/options.html
++++ b/extension/options.html
+@@ -71,6 +71,17 @@
+         instead of the original video, with the sharpness set in the popup. Videos shown smaller than their resolution stay native.</p>
+     </section>
+ 
++    <section>
++      <h2 data-i18n="optionsClawVideo">Video filters</h2>
++      <label class="check"><input type="checkbox" id="sourceDenoise">
++        <span data-i18n="optionsSourceDenoise">Reduce fine noise before scaling</span>
++      </label>
++      <label class="check"><input type="checkbox" id="supersample4k">
++        <span data-i18n="optionsSupersample4k">Render internally at up to 4K</span>
++      </label>
++      <p class="muted" data-i18n="optionsSupersample4kHelp">Large video players keep their original size. The filter reduces the internal resolution if the GPU falls behind.</p>
++    </section>
++
+     <section>
+       <h2 data-i18n="optionsShortcuts">Shortcuts</h2>
+       <table class="shortcuts" id="shortcuts"></table>
+diff --git a/src/content/layout.ts b/src/content/layout.ts
+index 6528487..2c66a4c 100644
+--- a/src/content/layout.ts
++++ b/src/content/layout.ts
+@@ -30,6 +30,7 @@ export interface LayoutInput {
+   minScale: number;
+   /** Below minScale, sharpening only instead of the original video (and sharpness > 0). */
+   sharpenNative: boolean;
++  supersample4k?: boolean;
+ }
+ 
+ export interface Layout {
+@@ -41,6 +42,7 @@ export interface Layout {
+   scale: number;
+   /** Below the threshold: sharpening only, without upscaling. */
+   sharpenOnly: boolean;
++  supersampled: boolean;
+   /** Output resolution in physical pixels (before GPU limits). */
+   outWidth: number;
+   outHeight: number;
+@@ -62,7 +64,13 @@ export function evaluateLayout(i: LayoutInput): LayoutResult {
+   const content = { x: c.x * sx, y: c.y * sy, width: c.width * sx, height: c.height * sy };
+   const dpr = i.devicePixelRatio;
+   const scale = Math.min((content.width * dpr) / i.videoWidth, (content.height * dpr) / i.videoHeight);
+-  const sharpenOnly = scale < i.minScale;
++  const width = content.width * dpr;
++  const height = content.height * dpr;
++  const renderScale = i.supersample4k && width >= 1600 && height >= 800 && scale >= MIN_SHARPEN_SCALE
++    ? Math.max(1, Math.min(2, 3840 / width, 2160 / height))
++    : 1;
++  const supersampled = renderScale >= 1.05;
++  const sharpenOnly = !supersampled && scale < i.minScale;
+   if (sharpenOnly && !(i.sharpenNative && scale >= MIN_SHARPEN_SCALE)) return no('not-needed', scale.toFixed(2));
+ 
+   return {
+@@ -70,10 +78,11 @@ export function evaluateLayout(i: LayoutInput): LayoutResult {
+     layout: {
+       content,
+       clip: clipInsets(content, i.boxWidth * sx, i.boxHeight * sy),
+-      scale,
++      scale: supersampled ? scale * renderScale : scale,
+       sharpenOnly,
+-      outWidth: Math.round(content.width * dpr),
+-      outHeight: Math.round(content.height * dpr),
++      supersampled,
++      outWidth: Math.round(width * (supersampled ? renderScale : 1)),
++      outHeight: Math.round(height * (supersampled ? renderScale : 1)),
+     },
+   };
+ }
+diff --git a/src/content/session.ts b/src/content/session.ts
+index a9c26d9..9472d8f 100644
+--- a/src/content/session.ts
++++ b/src/content/session.ts
+@@ -47,6 +47,8 @@ export class VideoSession {
+   private reduced: Quality | null = null;
+   /** Not even the lightest quality kept up: native video until the source or quality changes. */
+   private gpuSlow = false;
++  private disableSupersampling = false;
++  private supersampled = false;
+   /** Rendering options for the settings and the effective quality. */
+   private options: RenderOptions;
+   /** Rendering options below the activation threshold: bilinear at ~1:1, then RCAS. */
+@@ -89,7 +91,7 @@ export class VideoSession {
+   }
+ 
+   setSettings(settings: Settings): void {
+-    const qualityChanged = settings.quality !== this.settings.quality;
++    const qualityChanged = settings.quality !== this.settings.quality || settings.supersample4k !== this.settings.supersample4k || settings.sourceDenoise !== this.settings.sourceDenoise;
+     if (settings.compare && !this.settings.compare) this.split = 0.5;
+     this.settings = settings;
+     if (qualityChanged) this.resetDegrade();
+@@ -188,6 +190,10 @@ export class VideoSession {
+    */
+   private stepDown(): void {
+     this.governor.reset();
++    if (this.supersampled && !this.disableSupersampling) {
++      this.disableSupersampling = true;
++      return;
++    }
+     const lower = this.sharpenOnly ? null : lowerQuality(this.effectiveQuality());
+     if (lower) {
+       this.reduced = lower;
+@@ -201,6 +207,7 @@ export class VideoSession {
+   private resetDegrade(): void {
+     this.reduced = null;
+     this.gpuSlow = false;
++    this.disableSupersampling = false;
+     this.governor.reset();
+     this.options = this.renderOptions(this.settings.quality);
+   }
+@@ -262,6 +269,7 @@ export class VideoSession {
+       objectFit: style.objectFit,
+       objectPosition: style.objectPosition,
+       devicePixelRatio,
++      supersample4k: this.settings.supersample4k && !this.disableSupersampling,
+       minScale: this.settings.minScale,
+       sharpenNative: this.settings.sharpenNative && this.settings.sharpness > 0,
+     });
+@@ -273,6 +281,7 @@ export class VideoSession {
+     const fixed = style.position === 'fixed';
+     const corner = this.overlay.show(v, result.layout, videoOrigin(v, fixed), fixed, style.zIndex === 'auto' ? '' : style.zIndex);
+     this.sharpenOnly = result.layout.sharpenOnly;
++    this.supersampled = result.layout.supersampled;
+     const error = this.draw(upscaler, result.layout);
+     if (error) return error;
+ 
+@@ -346,6 +355,8 @@ export class VideoSession {
+       this.reduced && !layout.sharpenOnly ? t('labelReduced') : '',
+       s.sharpness ? '' : t('labelNoSharpening'),
+       s.deband ? t('labelDeband') : '',
++      s.sourceDenoise ? 'DNR' : '',
++      layout.supersampled ? '4K' : '',
+       s.compare ? 'A/B' : '',
+     ].filter(Boolean);
+     return (
+diff --git a/src/core/shaders/deband.frag.glsl b/src/core/shaders/deband.frag.glsl
+index a25cafe..c66cc37 100644
+--- a/src/core/shaders/deband.frag.glsl
++++ b/src/core/shaders/deband.frag.glsl
+@@ -7,6 +7,16 @@
+  */
+ 
+ uniform vec2 u_inSize;  // source size in pixels
++uniform bool u_sourceDenoise;
++uniform bool u_deband;
++
++vec4 neighbor(vec2 p, vec3 center) {
++  vec3 color = texture(u_in, p / u_inSize).rgb;
++  vec3 delta = abs(color - center);
++  float distance = max(max(delta.r, delta.g), delta.b);
++  float weight = 1.0 - smoothstep(5.0 / 255.0, 15.0 / 255.0, distance);
++  return vec4(color * weight, weight);
++}
+ 
+ #define ITERATIONS 2
+ #define RANGE 16.0
+@@ -27,6 +37,15 @@ vec3 sampleAt(vec2 p) {
+ void main() {
+   vec2 p = outPos();
+   vec3 c = texelFetch(u_in, ivec2(p), 0).rgb;
++  if (u_sourceDenoise) {
++    vec4 n = neighbor(p + vec2(1.0, 0.0), c) + neighbor(p - vec2(1.0, 0.0), c)
++           + neighbor(p + vec2(0.0, 1.0), c) + neighbor(p - vec2(0.0, 1.0), c);
++    c = (c * 2.0 + n.rgb) / (2.0 + n.a);
++  }
++  if (!u_deband) {
++    fragColor = vec4(c, 1.0);
++    return;
++  }
+   // Fixed per pixel, so a still frame always gives the same result.
+   float h = fract(dot(p, vec2(12.9898, 78.233)) * 0.3183099) * 4096.0 + 1.0;
+ 
+diff --git a/src/core/upscaler.ts b/src/core/upscaler.ts
+index b2cd842..c6805b8 100644
+--- a/src/core/upscaler.ts
++++ b/src/core/upscaler.ts
+@@ -18,6 +18,7 @@ export interface RenderOptions {
+   sharpness: number;
+   /** Reduces sharpening where RCAS detects noise. */
+   denoise: boolean;
++  sourceDenoise?: boolean;
+   /** Smooths banding (steps on gradients from compression) before upscaling. */
+   deband: boolean;
+   /** Fraction (0..1) of the width shown with plain bilinear on the left, for comparison. < 0 disables. */
+@@ -39,7 +40,7 @@ precision highp sampler2D;
+ `;
+ 
+ /** Uniforms set on every pass; the samplers (u_src, u_in) are bound once per program. */
+-const UNIFORMS = ['u_outSize', 'u_flipY', 'u_split', 'u_inSize', 'u_sharpness', 'u_denoise', 'u_dither', 'u_clamp'] as const;
++const UNIFORMS = ['u_outSize', 'u_flipY', 'u_split', 'u_inSize', 'u_sharpness', 'u_denoise', 'u_sourceDenoise', 'u_deband', 'u_dither', 'u_clamp'] as const;
+ 
+ type UniformName = (typeof UNIFORMS)[number];
+ 
+@@ -94,6 +95,7 @@ export class Upscaler {
+   constructor(readonly canvas: HTMLCanvasElement) {
+     const gl = canvas.getContext('webgl2', {
+       alpha: false,
++      failIfMajorPerformanceCaveat: true,
+       antialias: false,
+       depth: false,
+       stencil: false,
+@@ -129,9 +131,10 @@ export class Upscaler {
+     gl.bindVertexArray(this.vao);
+ 
+     // Debanded gradients have in-between values: half-float targets and a dithered output keep them.
+-    const float = opts.deband && this.floatTargets;
++    const prefilter = opts.deband || opts.sourceDenoise;
++    const float = !!prefilter && this.floatTargets;
+     let input = this.srcTex;
+-    if (opts.deband) {
++    if (prefilter) {
+       this.ensure(this.deb, srcW, srcH, float);
+       this.pass('deband', input, this.deb, opts);
+       input = this.deb.tex;
+@@ -155,12 +158,12 @@ export class Upscaler {
+     this.anime?.release();
+     // RCAS is skipped for the modes without it and at zero sharpening (it would change nothing).
+     if (!rcas || opts.sharpness <= 0) {
+-      this.pass(upscale, input, null, opts, split, opts.deband);
++      this.pass(upscale, input, null, opts, split, !!prefilter);
+       return;
+     }
+     this.ensure(this.mid, outW, outH, float);
+     this.pass(upscale, input, this.mid, opts);
+-    this.pass('rcas', this.mid.tex, null, opts, split, opts.deband);
++    this.pass('rcas', this.mid.tex, null, opts, split, !!prefilter);
+   }
+ 
+   /** False while Anime4K cannot be used: FSR1 is drawn in its place. */
+@@ -305,6 +308,8 @@ export class Upscaler {
+     gl.uniform2f(loc.u_inSize, this.srcW, this.srcH);
+     gl.uniform1f(loc.u_sharpness, Math.min(1, Math.max(0, opts.sharpness / 100)));
+     gl.uniform1i(loc.u_denoise, opts.denoise ? 1 : 0);
++    gl.uniform1i(loc.u_sourceDenoise, opts.sourceDenoise ? 1 : 0);
++    gl.uniform1i(loc.u_deband, opts.deband ? 1 : 0);
+     gl.uniform1i(loc.u_dither, dither ? 1 : 0);
+     gl.drawArrays(gl.TRIANGLES, 0, 3);
+   }
+diff --git a/src/options/options.ts b/src/options/options.ts
+index c42a031..00d381b 100644
+--- a/src/options/options.ts
++++ b/src/options/options.ts
+@@ -19,6 +19,8 @@ const blocked = $<HTMLTextAreaElement>('blockedSites');
+ const allowed = $<HTMLTextAreaElement>('allowedSites');
+ const minScale = $<HTMLSelectElement>('minScale');
+ const sharpenNative = $<HTMLInputElement>('sharpenNative');
++const sourceDenoise = $<HTMLInputElement>('sourceDenoise');
++const supersample4k = $<HTMLInputElement>('supersample4k');
+ const saved = $<HTMLElement>('saved');
+ const ignored = $<HTMLElement>('ignored');
+ 
+@@ -41,6 +43,8 @@ function render(): void {
+   if (![...minScale.options].some((opt) => opt.value === value)) minScale.add(new Option(`×${value}`, value));
+   minScale.value = value;
+   sharpenNative.checked = settings.sharpenNative;
++  sourceDenoise.checked = settings.sourceDenoise;
++  supersample4k.checked = settings.supersample4k;
+ }
+ 
+ async function save(patch: Partial<Settings>): Promise<void> {
+@@ -65,6 +69,8 @@ blocked.addEventListener('change', () => save({ blockedSites: parseList(blocked.
+ allowed.addEventListener('change', () => save({ allowedSites: parseList(allowed.value) }));
+ minScale.addEventListener('change', () => save({ minScale: Number(minScale.value) }));
+ sharpenNative.addEventListener('change', () => save({ sharpenNative: sharpenNative.checked }));
++sourceDenoise.addEventListener('change', () => save({ sourceDenoise: sourceDenoise.checked }));
++supersample4k.addEventListener('change', () => save({ supersample4k: supersample4k.checked }));
+ $('reset').addEventListener('click', () => {
+   if (confirm(t('optionsResetConfirm'))) save({ ...DEFAULT_SETTINGS });
+ });
+diff --git a/src/shared/schema.ts b/src/shared/schema.ts
+index 1159f11..f256478 100644
+--- a/src/shared/schema.ts
++++ b/src/shared/schema.ts
+@@ -15,6 +15,8 @@ export interface Settings {
+   /** RCAS sharpening in %: 100 = maximum, 0 = off. */
+   sharpness: number;
+   denoise: boolean;
++  sourceDenoise: boolean;
++  supersample4k: boolean;
+   /** Smooths banding on gradients (compressed video) before upscaling. */
+   deband: boolean;
+   /** Label with resolution and fps on top of the video. */
+@@ -36,6 +38,8 @@ export const DEFAULT_SETTINGS: Settings = {
+   quality: 'high',
+   sharpness: DEFAULT_SHARPNESS,
+   denoise: true,
++  sourceDenoise: false,
++  supersample4k: false,
+   deband: false,
+   showInfo: false,
+   compare: false,
+@@ -77,6 +81,8 @@ export function normalizeSettings(raw: unknown): Settings {
+     quality: QUALITIES.includes(r.quality as ChosenQuality) ? (r.quality as ChosenQuality) : d.quality,
+     sharpness: Math.round(num('sharpness', 0, 100)),
+     denoise: bool('denoise'),
++    sourceDenoise: bool('sourceDenoise'),
++    supersample4k: bool('supersample4k'),
+     deband: bool('deband'),
+     showInfo: bool('showInfo'),
+     compare: bool('compare'),
+diff --git a/src/shared/settings.ts b/src/shared/settings.ts
+index 0a06210..c658ee2 100644
+--- a/src/shared/settings.ts
++++ b/src/shared/settings.ts
+@@ -50,6 +50,7 @@ export function toRenderOptions(s: Settings, quality: Quality = s.quality, split
+     mode: qualityMode(quality),
+     sharpness: s.sharpness,
+     denoise: s.denoise,
++    sourceDenoise: s.sourceDenoise,
+     deband: s.deband,
+     split: s.compare ? split : -1,
+   };
+diff --git a/test/unit/layout.test.ts b/test/unit/layout.test.ts
+index 84e031d..fd240aa 100644
+--- a/test/unit/layout.test.ts
++++ b/test/unit/layout.test.ts
+@@ -118,3 +118,26 @@ test('scaled video: the canvas covers the enlarged content, clipped to the enlar
+   assert.equal(wide.layout.content.height, 540);
+   assert.equal(wide.layout.scale, 3);
+ });
++
++test('4K supersampling changes the backing buffer while preserving 1080p video geometry', () => {
++  const film = { ...base, videoWidth: 1920, videoHeight: 960, boxWidth: 1920,
++    boxHeight: 1080, devicePixelRatio: 1, sharpenNative: true };
++  const native = evaluateLayout(film);
++  const enhanced = evaluateLayout({ ...film, supersample4k: true });
++  assert.ok(native.ok && enhanced.ok);
++  assert.deepEqual(enhanced.layout.content, native.layout.content);
++  assert.deepEqual(enhanced.layout.clip, native.layout.clip);
++  assert.deepEqual([enhanced.layout.outWidth, enhanced.layout.outHeight], [3840, 1920]);
++  assert.equal(enhanced.layout.sharpenOnly, false);
++  assert.equal(enhanced.layout.supersampled, true);
++});
++
++test('4K supersampling skips small players and preserves source aspect ratio', () => {
++  const small = evaluateLayout({ ...base, devicePixelRatio: 1, supersample4k: true });
++  const portrait = evaluateLayout({ ...base, boxWidth: 1920, boxHeight: 1080,
++    videoWidth: 540, videoHeight: 1080, devicePixelRatio: 1, supersample4k: true });
++  assert.ok(small.ok);
++  assert.deepEqual([small.layout.outWidth, small.layout.outHeight], [960, 540]);
++  assert.equal(small.layout.supersampled, false);
++  assert.ok(!portrait.ok);
++});
+diff --git a/test/unit/schema.test.ts b/test/unit/schema.test.ts
+index 328fab3..d44aaab 100644
+--- a/test/unit/schema.test.ts
++++ b/test/unit/schema.test.ts
+@@ -112,3 +112,12 @@ test('normalizeSettings: corrupted values → defaults or limits', () => {
+   assert.deepEqual(normalizeSettings('x'), DEFAULT_SETTINGS);
+   assert.deepEqual(normalizeSettings({}), DEFAULT_SETTINGS);
+ });
++
++test('Claw video filters are opt-in and stored independently', () => {
++  const unset = normalizeSettings({});
++  assert.equal(unset.supersample4k, false);
++  assert.equal(unset.sourceDenoise, false);
++  assert.equal(normalizeSettings({ supersample4k: true }).supersample4k, true);
++  assert.equal(normalizeSettings({ sourceDenoise: true }).sourceDenoise, true);
++  assert.equal(normalizeSettings({ sourceDenoise: 1 }).sourceDenoise, false);
++});
+diff --git a/test/unit/settings.test.ts b/test/unit/settings.test.ts
+index 42a53fe..6fdb0bd 100644
+--- a/test/unit/settings.test.ts
++++ b/test/unit/settings.test.ts
+@@ -59,6 +59,7 @@ test('toRenderOptions: quality, sharpness and comparison', () => {
+     mode: 'bicubic-rcas',
+     sharpness: 50,
+     denoise: true,
++    sourceDenoise: false,
+     deband: false,
+     split: 0.5,
+   });

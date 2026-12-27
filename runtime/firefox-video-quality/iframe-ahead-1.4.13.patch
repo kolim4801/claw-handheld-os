@@ -1,0 +1,517 @@
+diff --git a/extension/manifest.json b/extension/manifest.json
+index 70e1862..67be9c0 100644
+--- a/extension/manifest.json
++++ b/extension/manifest.json
+@@ -1,7 +1,7 @@
+ {
+   "manifest_version": 3,
+   "name": "Claw Video Quality",
+-  "version": "1.4.12",
++  "version": "1.4.13",
+   "description": "Hardware-accelerated denoising and upscaling for Firefox on the Claw.",
+   "default_locale": "en",
+   "icons": {
+@@ -22,6 +22,16 @@
+     ]
+   },
+   "content_scripts": [
++    {
++      "matches": [
++        "https://player.vidzee.wtf/*"
++      ],
++      "js": [
++        "mse-early.js"
++      ],
++      "all_frames": true,
++      "run_at": "document_start"
++    },
+     {
+       "matches": [
+         "<all_urls>"
+diff --git a/package-lock.json b/package-lock.json
+index cce7ffa..e7dd59d 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.12",
++  "version": "1.4.13",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "claw-video-quality",
+-      "version": "1.4.12",
++      "version": "1.4.13",
+       "license": "MIT",
+       "devDependencies": {
+         "@types/firefox-webext-browser": "^143.0.1",
+diff --git a/package.json b/package.json
+index 6db7f91..91b50a8 100644
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "claw-video-quality",
+-  "version": "1.4.12",
++  "version": "1.4.13",
+   "private": true,
+   "type": "module",
+   "description": "Real-time upscaling of HTML5 videos in Firefox with FSRCNNX and Anime4K on WebGL2",
+diff --git a/src/background/captions.ts b/src/background/captions.ts
+index 1afc974..3cca1bf 100644
+--- a/src/background/captions.ts
++++ b/src/background/captions.ts
+@@ -1,5 +1,6 @@
+ import {SpeechQueue,type SpeechReply} from './speech-queue';
+ import type { Message } from '../shared/messages';
++import { automaticMsePair } from '../shared/automatic-captions';
+ interface Offer {origin:string;frameId:number; session:number; documentKey:string; score:number}
+ const requests=new Map<string,{tabId:number; offers:Offer[]}>();
+ 
+@@ -21,13 +22,49 @@ browser.tabs.onRemoved.addListener(tabId=>{void revoke(tabId);});
+ browser.tabs.onUpdated.addListener((tabId,change)=>{const g=grants.get(tabId);if(g && change.url && change.url!==g.page)void revoke(tabId);});
+ export function isMseArmed(tabId?:number,top?:string,url?:string,frameId?:number){
+   if(tabId===undefined || !top || !url || !frameId)return false;
++  if(automaticMsePair(top,url))return "automatic" as const;
+   const g=grants.get(tabId);return !!g && g.page===top && g.top===new URL(top).origin && g.frame===new URL(url).origin;
+ }
+ const busy=new Set<number>();
+ const aheadSessions=new Map<number,()=>void>();
+-export async function activateCaptions(tabId:number, text?:string,startAhead=false,armMse=false,confirmVod=false):Promise<string> {
++const AUTO_KEY='clawGeneratedCaptionsEnabled';
++const PREPARING='Preparing ahead subtitles.';
++
++async function automaticEnabled():Promise<boolean> {
++  const values=await browser.storage.local.get(AUTO_KEY);
++  return values[AUTO_KEY]!==false;
++}
++
++export function followActiveTab(tabId:number):void {
++  const others=Array.from(aheadSessions).filter(([id])=>id!==tabId);
++  for(const [,stop] of others)stop();
++  const retry=()=>void browser.tabs.sendMessage(tabId,{
++    type:'retry-automatic-captions'
++  } satisfies Message).catch(()=>undefined);
++  if(others.length)setTimeout(retry,550);
++  else retry();
++}
++
++export async function autoStartCaptions(tabId:number):Promise<string> {
++  if(aheadSessions.size || !(await automaticEnabled()))return '';
++  return activateCaptions(tabId,undefined,true,false,false,true);
++}
++
++export async function toggleGeneratedCaptions(tabId:number):Promise<void> {
++  const stop=aheadSessions.get(tabId);
++  if(stop){
++    await browser.storage.local.set({[AUTO_KEY]:false});
++    stop();
++    return;
++  }
++  await browser.storage.local.set({[AUTO_KEY]:true});
++  if(await autoStartCaptions(tabId)!==PREPARING)
++    await activateCaptions(tabId,undefined,true);
++}
++
++export async function activateCaptions(tabId:number, text?:string,startAhead=false,armMse=false,confirmVod=false,automatic=false):Promise<string> {
+   if(armMse && grants.has(tabId)){await revoke(tabId);return 'Iframe audio capture disabled.';}
+-  if(startAhead && aheadSessions.has(tabId)){aheadSessions.get(tabId)!();return 'Stopped ahead subtitles.';}
++  if(startAhead && aheadSessions.has(tabId)){if(!automatic)aheadSessions.get(tabId)!();return 'Ahead subtitles already running.';}
+   if(startAhead && aheadSessions.size)return 'Stop the other ahead-subtitle session first.';
+   if(busy.has(tabId))return 'Subtitle selection is already in progress.';
+   busy.add(tabId);
+@@ -35,7 +72,7 @@ export async function activateCaptions(tabId:number, text?:string,startAhead=fal
+   const task={tabId,offers:[] as Offer[]};
+   requests.set(key,task);
+   try {
+-    await browser.tabs.sendMessage(tabId,{type:'caption-query',request:key} satisfies Message).catch(()=>undefined);
++    await browser.tabs.sendMessage(tabId,{type:'caption-query',request:key,automatic} satisfies Message).catch(()=>undefined);
+     // Each content script replies separately, since sendMessage only returns one frame's response.
+     await new Promise(resolve=>setTimeout(resolve,150));
+     const target=task.offers.sort((a,b)=>b.score-a.score || a.frameId-b.frameId)[0];
+@@ -45,6 +82,7 @@ export async function activateCaptions(tabId:number, text?:string,startAhead=fal
+       if(!target.frameId)return 'Select an embedded video first.';
+       const tab=await browser.tabs.get(tabId);
+       if(!tab.url || !/^https?:/.test(tab.url))return 'Unsupported top-level page.';
++      if(automaticMsePair(tab.url,target.origin))return 'Iframe audio is already available automatically.';
+       const u=new URL(target.origin),id='claw-mse-'+tabId;
+       await browser.scripting.unregisterContentScripts({ids:[id]}).catch(()=>{});
+       await browser.scripting.registerContentScripts([{id,matches:[u.protocol+'//'+u.hostname+'/*'],allFrames:true,runAt:'document_start',js:['mse-early.js'],persistAcrossSessions:false}]);
+@@ -52,6 +90,12 @@ export async function activateCaptions(tabId:number, text?:string,startAhead=fal
+       return 'Iframe audio armed.';
+     }
+     if(startAhead){
++      if(automatic){
++        const ready=await browser.tabs.sendMessage(tabId,{
++          type:'prepare-automatic-captions',session:target.session,documentKey:target.documentKey
++        } satisfies Message,{frameId:target.frameId}).catch(()=>false);
++        if(!ready || !(await browser.tabs.get(tabId)).active || !(await automaticEnabled()))return '';
++      }
+       if(aheadSessions.size)return 'Stop the other ahead-subtitle session first.';
+       const page=browser.tabs.connect(tabId,{name:'claw-vod-ahead',frameId:target.frameId});
+       let native:browser.runtime.Port|null=null, closed=false;
+@@ -77,8 +121,8 @@ export async function activateCaptions(tabId:number, text?:string,startAhead=fal
+         if(msg.type!=='pcm' || typeof msg.pcm!=='string' || msg.pcm.length>460000 || !Number.isSafeInteger(msg.id)){close();return;}
+         queue.enqueue({id:msg.id!,epoch:msg.epoch!,pcm:msg.pcm});
+       });
+-      page.postMessage({session:target.session,documentKey:target.documentKey});
+-      return 'Preparing ahead subtitles.';
++      page.postMessage({session:target.session,documentKey:target.documentKey,automatic});
++      return PREPARING;
+     }
+     return await browser.tabs.sendMessage(tabId,{type:'caption-apply',documentKey:target.documentKey,session:target.session,text} satisfies Message,{frameId:target.frameId}) || 'The video changed. Try again.';
+   } finally { requests.delete(key);busy.delete(tabId); }
+diff --git a/src/background/main.ts b/src/background/main.ts
+index 2e8ca52..6e87e6c 100644
+--- a/src/background/main.ts
++++ b/src/background/main.ts
+@@ -3,7 +3,7 @@ import { QUALITIES } from '../core/modes';
+ import { isSiteEnabled, loadSettings, migrateLegacyQuality, normalizeHost, onSettingsChanged, updateSettings, type Settings } from '../shared/settings';
+ import { hasSiteAccess, openOnboarding } from '../shared/permissions';
+ import { log } from '../shared/log';
+-import {activateCaptions,offerCaptionTarget,isMseArmed} from './captions';
++import {activateCaptions,autoStartCaptions,toggleGeneratedCaptions,followActiveTab,offerCaptionTarget,isMseArmed} from './captions';
+ import type { Message } from '../shared/messages';
+ 
+ /** Current settings: loaded once per background lifetime, then kept up to date by onChanged. */
+@@ -31,9 +31,13 @@ browser.tabs.onUpdated.addListener((tabId, change, tab) => {
+ browser.tabs.onActivated.addListener(async ({ tabId }) => {
+   const tab = await browser.tabs.get(tabId);
+   updateBadge(tabId, tab.url);
++  followActiveTab(tabId);
+ });
+ 
+ browser.runtime.onMessage.addListener((message: Message, sender) => {
++  if(message?.type==='automatic-caption-ready' && sender.tab?.active && sender.tab.id!==undefined){
++    return autoStartCaptions(sender.tab.id).catch(()=>undefined);
++  }
+   if(message?.type==='mse-origin-check')return Promise.resolve(isMseArmed(sender.tab?.id,sender.tab?.url,sender.url,sender.frameId));
+   if(message?.type==='caption-offer') { offerCaptionTarget(message,sender.tab?.id,sender.frameId,sender.url); return; }
+   if(message?.type==='caption-request' && sender.url?.startsWith(browser.runtime.getURL(''))) {
+@@ -53,7 +57,9 @@ const COMMANDS: Record<string, (s: Settings) => Partial<Settings>> = {
+ 
+ browser.commands.onCommand.addListener((command) => {
+   if(command==='english-subtitles' || command==='ahead-captions' || command==='arm-iframe-audio' || command==='confirm-prerecorded') {
+-    void browser.tabs.query({active:true,currentWindow:true}).then(async ([tab])=>{if(tab?.id!==undefined)await activateCaptions(tab.id,undefined,command==='ahead-captions',command==='arm-iframe-audio',command==='confirm-prerecorded');}).catch(()=>{});
++    void browser.tabs.query({active:true,currentWindow:true}).then(async ([tab])=>{if(tab?.id===undefined)return;
++      if(command==='ahead-captions')await toggleGeneratedCaptions(tab.id);
++      else await activateCaptions(tab.id,undefined,false,command==='arm-iframe-audio',command==='confirm-prerecorded');}).catch(()=>{});
+     return;
+   }
+   const change = COMMANDS[command];
+diff --git a/src/content/ahead.ts b/src/content/ahead.ts
+index 280d6c7..0776921 100644
+--- a/src/content/ahead.ts
++++ b/src/content/ahead.ts
+@@ -70,7 +70,7 @@ async function decode(url:string,signal:AbortSignal,duration:number):Promise<Flo
+   return monoPcm(audio);
+ }
+ 
+-export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=>TextTrack,stopTrack:()=>void,notice:(s:string)=>void):()=>void{
++export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=>TextTrack,stopTrack:()=>void,notice:(s:string)=>void,automatic=false):()=>void{
+   const url=video.currentSrc,abort=new AbortController();
+   const mseValid=(globalThis as typeof globalThis & {clawMseValid?:(v:HTMLVideoElement)=>boolean}).clawMseValid;
+   const valid=()=>!abort.signal.aborted && video.isConnected && video.currentSrc===url && !video.mediaKeys && (!url.startsWith('blob:') || mseValid?.(video)===true);
+@@ -153,7 +153,7 @@ export function ahead(video:HTMLVideoElement,port:browser.runtime.Port,begin:()=
+   port.onDisconnect.addListener(()=>{if(!ended)fail('Local speech host disconnected.');});
+   (async()=>{
+     if((!/^https?:/.test(url) && !mse) || video.mediaKeys || !(video.duration>0 && Number.isFinite(video.duration) && (mse || master || video.duration<=MAX_SECONDS)))throw Error('Requires a clear, explicitly identified static HLS master or a short direct video.');
+-    if(Array.from(video.textTracks).some(t=>t.mode==='showing' && ['subtitles','captions'].includes(t.kind)))throw Error('A timed subtitle track is already showing.');
++    if(!automatic && Array.from(video.textTracks).some(t=>t.mode==='showing' && ['subtitles','captions'].includes(t.kind)))throw Error('A timed subtitle track is already showing.');
+     video.addEventListener('loadstart',stop);video.addEventListener('encrypted',stop);window.addEventListener('pagehide',stop);
+     video.addEventListener('seeking',seek);
+     timeout=window.setTimeout(()=>fail('Startup timed out.'),30000);
+diff --git a/src/content/captions.ts b/src/content/captions.ts
+index a3dd996..ffff16e 100644
+--- a/src/content/captions.ts
++++ b/src/content/captions.ts
+@@ -1,4 +1,5 @@
+ import { ahead } from './ahead';
++import { automaticFile } from '../shared/automatic-captions';
+ import { readCaptionFile } from './caption-file';
+ import { providerEnglish } from './provider-captions';
+ 
+@@ -15,6 +16,7 @@ export function isOnDemand(video: HTMLVideoElement): boolean {
+ 
+ export class PlayerCaptions {
+   private stopAhead:(()=>void)|null=null;
++  private rejectedAutomaticSource = "";
+   private file: HTMLTrackElement | null = null;
+   private selected: TextTrack | null = null;
+   private generated:TextTrack|null=null;
+@@ -138,6 +140,7 @@ export class PlayerCaptions {
+   }
+ 
+   private reset = () => {
++    this.rejectedAutomaticSource = "";
+     this.stopAhead?.();
+     ++this.generation;
+     if(this.nextFrame!==null)this.video.cancelVideoFrameCallback(this.nextFrame);
+@@ -166,14 +169,38 @@ export class PlayerCaptions {
+     }
+   }
+ 
+-  startAhead(port:browser.runtime.Port){
++  automaticCandidate():boolean {
++    const video=this.video;
++    if(this.stopAhead || video.paused || video.ended || video.mediaKeys || video.srcObject ||
++       !video.currentSrc || video.currentSrc===this.rejectedAutomaticSource ||
++       video.closest('.ad-showing') || !isOnDemand(video))return false;
++    if(!video.currentSrc.startsWith('blob:'))return automaticFile(video.currentSrc,video.duration);
++    const check=(globalThis as typeof globalThis & {clawMseAutoCandidate?:(v:HTMLVideoElement)=>boolean})
++      .clawMseAutoCandidate;
++    return check?.(video)===true;
++  }
++
++  async prepareAutomatic():Promise<boolean> {
++    if(!this.automaticCandidate())return false;
++    if(!this.video.currentSrc.startsWith('blob:'))return true;
++    const prepare=(globalThis as typeof globalThis & {clawMsePrepareAutomatic?:(v:HTMLVideoElement)=>Promise<boolean>})
++      .clawMsePrepareAutomatic;
++    return (await prepare?.(this.video))===true && this.automaticCandidate();
++  }
++
++  startAhead(port:browser.runtime.Port,automatic=false){
++    if(automatic && !this.automaticCandidate()){port.disconnect();return;}
++    const source=this.video.currentSrc;
+     this.stopAhead?.();
+     this.stopAhead=ahead(this.video,port,()=>{
+       this.restore();
+       const f=document.createElement('track');
+       f.kind='subtitles';f.label='Claw ahead English';f.srclang='en';
+       this.video.append(f);this.file=f;this.generated=f.track;this.select(f.track);return f.track;
+-    },()=>{this.stopAhead=null;if(this.file?.label==='Claw ahead English')this.restore();},s=>this.notify(s));
++    },()=>{this.stopAhead=null;if(this.file?.label==='Claw ahead English')this.restore();},s=>{
++      if(automatic)this.rejectedAutomaticSource=source;
++      else this.notify(s);
++    },automatic);
+   }
+ 
+   async activate(source?: string): Promise<string> {
+diff --git a/src/content/controller.ts b/src/content/controller.ts
+index b3825a8..69dce5a 100644
+--- a/src/content/controller.ts
++++ b/src/content/controller.ts
+@@ -65,10 +65,11 @@ export class Controller {
+     this.trackPointer(this.running && settings.compare);
+   }
+ 
+-  captionTarget(): {session:number;score:number}|undefined {
++  captionTarget(automatic=false): {session:number;score:number}|undefined {
+     if(document.visibilityState!=='visible')return;
+     let best:{session:number;score:number}|undefined;
+     for (const [video,s] of this.sessions) {
++      if(automatic && !s.captions.automaticCandidate())continue;
+       const r=video.getBoundingClientRect();
+       const width=Math.min(r.right,innerWidth)-Math.max(r.left,0),height=Math.min(r.bottom,innerHeight)-Math.max(r.top,0);
+       if(!isOnDemand(video) || !video.isConnected || width<120 || height<68 || !video.videoWidth || getComputedStyle(video).visibility==='hidden')continue;
+@@ -88,10 +89,15 @@ export class Controller {
+     return result.text;
+   }
+ 
+-  aheadSession(id:number,port:browser.runtime.Port){
++  prepareAutomatic(id:number):Promise<boolean>|false {
++    const session=[...this.sessions.values()].find(s=>s.id===id && s.video.isConnected);
++    return session?.captions.prepareAutomatic() ?? false;
++  }
++
++  aheadSession(id:number,port:browser.runtime.Port,automatic=false){
+     const session=[...this.sessions.values()].find(s=>s.id===id && s.video.isConnected && isOnDemand(s.video));
+     if(!session){port.disconnect();return;}
+-    session.captions.startAhead(port);
++    session.captions.startAhead(port,automatic);
+   }
+ 
+   async captionAction(id:number,text?:string):Promise<string> {
+diff --git a/src/content/main.ts b/src/content/main.ts
+index 9c3fb43..780a3a4 100644
+--- a/src/content/main.ts
++++ b/src/content/main.ts
+@@ -8,15 +8,36 @@ const controller = new Controller();
+ const documentKey=Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+ let settings: Settings | null = null;
+ let host: string | null = null;
++let automaticTimer=0;
++let nextAutomaticProbe=0;
++
++function probeAutomatic(event?:Event):void {
++  if(event && event.type!=='visibilitychange' && !(event.target instanceof HTMLVideoElement))return;
++  if(automaticTimer || !settings || !isActiveOn(settings,host) ||
++      document.visibilityState!=='visible')return;
++  automaticTimer=window.setTimeout(()=>{
++    automaticTimer=0;
++    if(!controller.captionTarget(true))return;
++    nextAutomaticProbe=performance.now()+2500;
++    void browser.runtime.sendMessage({type:'automatic-caption-ready'} satisfies Message).catch(()=>undefined);
++  },Math.max(300,nextAutomaticProbe-performance.now()));
++}
++
++for(const event of ['playing','loadeddata','durationchange','progress','visibilitychange']){
++  document.addEventListener(event,probeAutomatic,true);
++}
+ 
+ function apply(): void {
+   if (settings) controller.setSettings(settings, isActiveOn(settings, host));
+ }
+ 
+ browser.runtime.onMessage.addListener((message: Message) => {
++  if(message?.type==='retry-automatic-captions'){probeAutomatic();return;}
++  if(message?.type==='prepare-automatic-captions' && message.documentKey===documentKey)
++    return Promise.resolve(controller.prepareAutomatic(message.session));
+   if(message?.type==='confirm-vod' && message.documentKey===documentKey)return controller.confirmVod(message.session);
+   if (message?.type==='caption-query') {
+-    const offer=controller.captionTarget();
++    const offer=controller.captionTarget(message.automatic);
+     if(offer)return browser.runtime.sendMessage({type:'caption-offer',request:message.request,documentKey,...offer} satisfies Message).then(()=>true);
+     return;
+   }
+@@ -42,15 +63,16 @@ onSettingsChanged((s) => {
+   settings = loaded;
+   if (window === window.top) log('content script', host, isActiveOn(settings, host) ? 'active' : 'inactive');
+   apply();
++  probeAutomatic();
+ })();
+ 
+ browser.runtime.onConnect.addListener(port=>{
+   if(port.name!=='claw-vod-ahead' || port.sender?.id!==browser.runtime.id)return;
+   const start=(raw:object)=>{
+-    const msg=raw as {session:number;documentKey:string};
++    const msg=raw as {session:number;documentKey:string;automatic?:boolean};
+     port.onMessage.removeListener(start);
+     if(msg.documentKey!==documentKey){port.disconnect();return;}
+-    controller.aheadSession(msg.session,port);
++    controller.aheadSession(msg.session,port,msg.automatic);
+   };
+   port.onMessage.addListener(start);
+ });
+diff --git a/src/content/mse-early.ts b/src/content/mse-early.ts
+index 4aa46ca..3d760fa 100644
+--- a/src/content/mse-early.ts
++++ b/src/content/mse-early.ts
+@@ -11,6 +11,7 @@ interface SourceState {blocked:boolean; audio?:AudioState}
+ const page=(window as unknown as {wrappedJSObject:Window & typeof globalThis}).wrappedJSObject;
+ const owners=new WeakMap<MediaSource,SourceState>(), byUrl=new Map<string,MediaSource>(), buffers=new WeakMap<SourceBuffer,SourceState>();
+ let granted=false;let captured:SourceState|undefined;
++let automatic=false;
+ function invalidateWindow(a:AudioState,lo:number,hi:number){
+   const w=a.window;
+   if(w && hi>Math.max(w.start,w.video.currentTime)+.0001 && lo<w.end-.0001)a.revision++;
+@@ -134,6 +135,15 @@ function install(){
+       return {ok:false,text:'The source or timeline changed during confirmation.'};
+     title={video,media:m,duration,route};return {ok:true,text:'Confirmed this video is prerecorded.'};
+   };
++  const autoCandidate=(video:HTMLVideoElement)=>{
++    const media=byUrl.get(video.currentSrc), state=media && owners.get(media);
++    return !!(automatic && media && media.readyState!=='closed' && state?.audio?.init && !state.blocked &&
++      state.audio.fragments.length && corroborated(video,media) && fullTimeline(video));
++  };
++  const prepareAutomatic=async(video:HTMLVideoElement)=>{
++    if(!autoCandidate(video))return false;
++    return supported(video) || (await confirm(video)).ok;
++  };
+   let reading:{video:HTMLVideoElement;audio:AudioState;revision:number}|undefined;
+   const api=(video:HTMLVideoElement)=>{
+     const m=byUrl.get(video.currentSrc),s=m && owners.get(m);
+@@ -199,11 +209,16 @@ function install(){
+       return {start:start+first/16000,end:start+last/16000,pcm:pcm.subarray(first,last)};
+     };
+   };
+-  Object.assign(globalThis,{clawMseReader:api,clawMseValid:(v:HTMLVideoElement)=>supported(v) && (!reading || reading.video!==v || reading.audio.revision===reading.revision),clawConfirmMse:confirm});
++  Object.assign(globalThis,{clawMseReader:api,clawMseValid:(v:HTMLVideoElement)=>supported(v) && (!reading || reading.video!==v || reading.audio.revision===reading.revision),clawConfirmMse:confirm,
++    clawMseAutoCandidate:autoCandidate,clawMsePrepareAutomatic:prepareAutomatic});
+ }
+-if(window!==window.top && page.MediaSource){
++const isolated = globalThis as typeof globalThis & {clawMseInitializing?: boolean};
++if(window!==window.top && page.MediaSource && !isolated.clawMseInitializing){
++  isolated.clawMseInitializing=true;
+   // The registration matches a hostname. The browser-owned sender URL checks the exact
+   // origin, including port, top-level origin and tab before collecting audio bytes.
+-  void browser.runtime.sendMessage({type:'mse-origin-check'}).then(ok=>{if(ok===true){granted=true;install();}});
+-  browser.runtime.onMessage.addListener((msg:{type?:string})=>{if(msg.type==='disarm-mse'){granted=false;if(captured)block(captured);captured=undefined;byUrl.clear();for(const restore of undo.splice(0).reverse()){try{restore();}catch{}}}});
++  void browser.runtime.sendMessage({type:'mse-origin-check'}).then(mode=>{
++    if(mode===true || mode==='automatic'){granted=true;automatic=mode==='automatic';install();}
++  }).catch(()=>undefined);
++  browser.runtime.onMessage.addListener((msg:{type?:string})=>{if(msg.type==='disarm-mse' && !automatic){granted=false;if(captured)block(captured);captured=undefined;byUrl.clear();for(const restore of undo.splice(0).reverse()){try{restore();}catch{}}}});
+ }
+diff --git a/src/shared/automatic-captions.ts b/src/shared/automatic-captions.ts
+new file mode 100644
+index 0000000..1d2fe31
+--- /dev/null
++++ b/src/shared/automatic-captions.ts
+@@ -0,0 +1,24 @@
++const WATCH_ORIGIN = 'https://video.example.org';
++export const PLAYER_ORIGIN = 'https://player.vidzee.wtf';
++
++/** Only the verified, finite-length embed is automatically allowed to tap open MediaSource audio. */
++export function automaticMsePair(top: string, frame: string): boolean {
++  try {
++    return new URL(top).origin === WATCH_ORIGIN && new URL(frame).origin === PLAYER_ORIGIN;
++  } catch {
++    return false;
++  }
++}
++
++/** Limit automatic requests to compatible public media URLs and finite timelines. */
++export function automaticFile(source: string, duration: number): boolean {
++  if (!Number.isFinite(duration) || duration <= 0) return false;
++  try {
++    const url = new URL(source);
++    if (url.protocol !== 'https:' || url.username || url.password) return false;
++    return /\.m3u8$/i.test(url.pathname) ||
++      (duration <= 180 && /\.(mp4|m4v|webm|mov)$/i.test(url.pathname));
++  } catch {
++    return false;
++  }
++}
+diff --git a/src/shared/messages.ts b/src/shared/messages.ts
+index 7a20aef..07a74ec 100644
+--- a/src/shared/messages.ts
++++ b/src/shared/messages.ts
+@@ -5,11 +5,14 @@ export type Message =
+   /** content → background: hostname of the tab (also from inside iframes). */
+   | { type: 'get-site' }
+   | {type:'mse-origin-check'}
++  | {type:'automatic-caption-ready'}
++  | {type:'prepare-automatic-captions';session:number;documentKey:string}
++  | {type:'retry-automatic-captions'}
++  | {type:'caption-query';request:string;automatic?:boolean}
+   | {type:'confirm-vod';session:number;documentKey:string}
+   /** popup → content: state of the frame's videos. */
+   | { type: 'status' }
+   | { type: 'caption-request'; tabId:number; text?:string }
+-  | { type: 'caption-query'; request:string }
+   | { type: 'caption-offer'; request:string; session:number; documentKey:string; score:number }
+   | { type: 'caption-apply'; session:number; documentKey:string; text?:string };
+ 
+diff --git a/test/unit/automatic-captions.test.ts b/test/unit/automatic-captions.test.ts
+new file mode 100644
+index 0000000..7c77425
+--- /dev/null
++++ b/test/unit/automatic-captions.test.ts
+@@ -0,0 +1,24 @@
++import { test } from 'node:test';
++import { strict as assert } from 'node:assert';
++import { automaticMsePair, automaticFile } from '../../src/shared/automatic-captions.ts';
++
++test('automatically captures the known on-demand embed only on its authorized parent', () => {
++  const parent = 'https://video.example.org/series/episode';
++  const player = 'https://player.vidzee.wtf/embed/tv/123';
++  assert.equal(automaticMsePair(parent, player), true);
++  assert.equal(automaticMsePair('https://example.net/', player), false);
++  assert.equal(automaticMsePair(parent, 'https://player.vidzee.wtf.example.net/'), false);
++  assert.equal(automaticMsePair(parent, 'http://player.vidzee.wtf/'), false);
++  assert.equal(automaticMsePair(parent, 'https://player.vidzee.wtf:443/'), true);
++  assert.equal(automaticMsePair(parent, 'https://player.vidzee.wtf:8443/'), false);
++});
++
++test('automatically probes only known clear media file forms', () => {
++  assert.equal(automaticFile('https://cdn.example.net/clip.mp4?token=short', 180), true);
++  assert.equal(automaticFile('https://cdn.example.net/clip.mp4', 181), false);
++  assert.equal(automaticFile('https://cdn.example.net/master.m3u8', 3400), true);
++  assert.equal(automaticFile('https://cdn.example.net/master.m3u8', Infinity), false);
++  assert.equal(automaticFile('https://cdn.example.net/opaque', 30), false);
++  assert.equal(automaticFile('blob:https://example.net/id', 30), false);
++  assert.equal(automaticFile('https://u:p@cdn.example.net/clip.mp4', 30), false);
++});
