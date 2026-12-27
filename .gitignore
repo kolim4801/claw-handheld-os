@@ -1,0 +1,6 @@
+/vendor/
+/out/
+/out-hardware/
+/out-i686/
+/.work/
+__pycache__/
