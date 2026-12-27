@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Browser</title>
+<script>
+  // Sizes below are physical pixels (as on the launcher's 1920x1200 canvas), whatever
+  // scale the browser profile uses for websites (layout.css.devPixelsPerPx).
+  document.documentElement.style.setProperty('--dpr', String(window.devicePixelRatio || 1));
+</script>
+<style>
+  /* Same system as the launcher pages: 24px margins and gaps, 224x64 Back,
+     48px title at x=296, content from y=112, flat fills, brass focus. */
+  :root { --dpr: 1; --u: calc(1px / var(--dpr)); color-scheme: dark; font-family: "DejaVu Sans Mono", monospace; }
+  * { box-sizing: border-box; font-family: inherit; font-weight: 400; margin: 0; }
+  body { color: #f2ebde; background: #060606; }
+  main { height: 100vh; display: flex; flex-direction: column; gap: calc(24 * var(--u)); padding: calc(24 * var(--u)); }
+  header { display: flex; align-items: center; gap: calc(48 * var(--u)); height: calc(64 * var(--u)); flex: none; }
+  h1 { font-size: calc(48 * var(--u)); line-height: calc(64 * var(--u)); }
+  form { display: flex; gap: calc(24 * var(--u)); height: calc(64 * var(--u)); flex: none; }
+  input, button, a { font-size: calc(38 * var(--u)); border: 0; border-radius: 0; padding: 0;
+                    color: #f2ebde; background: #0d0b09; }
+  button { width: calc(224 * var(--u)); height: calc(64 * var(--u)); flex: none; }
+  input { flex: 1; min-width: 0; height: calc(64 * var(--u)); padding: 0 calc(24 * var(--u)); }
+  input::placeholder { color: #c2af92; }
+  :focus { outline: none; background: #271f15; color: #d8b477; }
+  input:focus { color: #f2ebde; caret-color: #d8b477; }
+  nav { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-auto-rows: minmax(0, 1fr); gap: calc(24 * var(--u)); }
+  a { position: relative; display: flex; align-items: center; justify-content: center; text-decoration: none; }
+  a > span:last-child { position: absolute; left: calc(20 * var(--u)); right: calc(20 * var(--u)); bottom: calc(21 * var(--u)); font-size: calc(48 * var(--u));
+                        line-height: calc(57 * var(--u)); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .icon { display: block; width: calc(192 * var(--u)); height: calc(192 * var(--u)); flex: none;
+          background: url('./browser.png') 0 0 / calc(576 * var(--u)) calc(576 * var(--u)) no-repeat;
+          image-rendering: pixelated; }
+  .youtube { background-position: calc(-192 * var(--u)) 0; }
+  .gog { background-position: 0 calc(-192 * var(--u)); }
+  .github { background-position: calc(-192 * var(--u)) calc(-192 * var(--u)); }
+  .archive { background-position: 0 calc(-384 * var(--u)); }
+  .wiki { background-position: calc(-192 * var(--u)) calc(-384 * var(--u)); }
+  dialog { margin: auto; width: min(86vw, calc(1152 * var(--u))); border: 0;
+           padding: calc(36 * var(--u)); background: #14110e; color: #f2ebde; }
+  dialog::backdrop { background: #000b; }
+  dialog h2 { font-size: calc(42 * var(--u)); margin-bottom: calc(18 * var(--u)); }
+  dialog p { font-size: calc(27 * var(--u)); color: #c2af92; overflow-wrap: anywhere; }
+  dialog button { width: 100%; margin-top: calc(12 * var(--u)); padding: 0 calc(18 * var(--u));
+                  text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  @media(max-width: 720px) {
+    main { height: auto; min-height: 100vh; overflow-y: auto; }
+    nav { flex: none; grid-template-columns: minmax(0, 1fr); grid-auto-rows: auto; }
+    nav a { padding-bottom: calc(84 * var(--u)); overflow: hidden; }
+    form { flex-wrap: wrap; height: auto; }
+    form input { flex-basis: 100%; }
+    form button { flex: 1; }
+  }
+</style>
+<main>
+  <header><button id="back" type="button">Back</button><h1>Browser</h1></header>
+  <form id="go">
+    <input id="address" type="text" inputmode="url" autocomplete="off" autocapitalize="off"
+           spellcheck="false" aria-label="Address or search" placeholder="Address or search">
+    <button id="open-url" type="submit">Open</button>
+    <button id="search-web" type="button">Search</button>
+  </form>
+  <nav aria-label="Websites">
+    <a href="https://www.primevideo.com/"><span class="icon" aria-hidden="true"></span><span>Prime Video</span></a>
+    <a href="https://www.youtube.com/"><span class="icon youtube" aria-hidden="true"></span><span>YouTube</span></a>
+    <a href="https://goodoldgames.dev/"><span class="icon gog" aria-hidden="true"></span><span>GoodOldGames.dev</span></a>
+    <a href="https://github.com/"><span class="icon github" aria-hidden="true"></span><span>GitHub</span></a>
+    <a href="https://archive.org/"><span class="icon archive" aria-hidden="true"></span><span>Internet Archive</span></a>
+    <a href="https://www.wikipedia.org/"><span class="icon wiki" aria-hidden="true"></span><span>Wikipedia</span></a>
+  </nav>
+</main>
+<dialog id="history" aria-labelledby="history-title">
+  <h2 id="history-title"></h2>
+  <p id="history-detail"></p>
+  <div id="history-actions"></div>
+</dialog>
+<script>
+  let painted = false;
+  let pendingTitle = 'Browser Home';
+  function setTitle(title) {
+    pendingTitle = title;
+    if (painted) document.title = title;
+  }
+  const field = document.getElementById('address');
+  const back = document.getElementById('back');
+  back.hidden = new URLSearchParams(location.search).has('nobridge');
+  const openBtn = document.getElementById('open-url');
+  const searchBtn = document.getElementById('search-web');
+  const navigation = [field, openBtn, searchBtn, ...document.querySelectorAll('nav a')];
+  if (!back.hidden) navigation.unshift(back);
+  const historyDialog = document.getElementById('history');
+  const historyActions = document.getElementById('history-actions');
+  let returnToPage = false;
+  let previousFocus = null;
+  let requestNumber = 0;
+  let leaving = false;
+  let loading = false;
+  const hostFor = url => new URL(url).hostname.toLowerCase().replace(/^www\./, '').replace(/^\[|\]$/g, '');
+
+  function readRecentVisits() {
+    return new Promise(resolve => {
+      window.clawRecentVisits = null;
+      const script = document.createElement('script');
+      script.src = './history-data.js?' + Date.now();
+      const finish = visits => {
+        script.remove();
+        resolve(visits || {activeHost: null, domains: {}});
+      };
+      script.onload = () => finish(window.clawRecentVisits);
+      script.onerror = () => finish(null);
+      document.head.append(script);
+    });
+  }
+
+  function closeHistory() {
+    ++requestNumber;
+    loading = false;
+    historyDialog.close();
+    previousFocus?.focus();
+    setTitle(document.activeElement === field ? 'Browser Home · Address' : 'Browser Home');
+    returnToPage = false;
+  }
+
+  function addHistoryAction(label, action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.addEventListener('click', action);
+    historyActions.append(button);
+  }
+
+  async function showHistory(link = null, fromPage = false, continuePrompt = false) {
+    if (leaving) return;
+    const request = ++requestNumber;
+    previousFocus = document.activeElement;
+    returnToPage = fromPage;
+    loading = true;
+    const detail = document.getElementById('history-detail');
+    const title = document.getElementById('history-title');
+    if (!continuePrompt) {
+      title.textContent = 'Recent pages';
+      detail.textContent = 'Loading recent pages…';
+      historyActions.replaceChildren();
+      addHistoryAction('Back', closeHistory);
+      historyDialog.showModal();
+      setTitle('Browser Home · History');
+    }
+    const historyData = await readRecentVisits();
+    if (leaving || request !== requestNumber) return;
+    loading = false;
+    const originHost = fromPage && /^https?:\/\//i.test(document.referrer) && hostFor(document.referrer);
+    const host = link ? hostFor(link.href) : originHost || historyData.activeHost;
+    const recent = Object.entries(historyData.domains)
+      .filter(([h]) => h === host || (link && h.endsWith('.' + host)))
+      .flatMap(([, pages]) => pages)
+      .sort((a, b) => a.rank - b.rank)
+      .filter((page, i, pages) => pages.findIndex(p => p.url === page.url) === i)
+      .slice(0, 5);
+    function navigate(url) {
+      const label = link?.textContent.trim();
+      if (label === 'Internet Archive' || label === 'Wikipedia') setTitle('Browser Home · ' + label);
+      location.href = url;
+    }
+    if (continuePrompt && recent.length === 0) return navigate(link.href);
+    historyActions.replaceChildren();
+    title.textContent =
+      continuePrompt ? 'Continue on ' + host + '?' : host ? 'Recent pages on ' + host : 'Recent pages';
+    detail.textContent = recent.length ? '' : 'No recent pages for this domain.';
+    if (continuePrompt) {
+      const lastPage = recent.find(page => {
+        const url = new URL(page.url);
+        return url.pathname !== '/' || url.search || url.hash;
+      }) || recent[0];
+      detail.textContent = lastPage.title || lastPage.url;
+      addHistoryAction('Continue', () => navigate(lastPage.url));
+      addHistoryAction('Open site', () => navigate(link.href));
+    } else {
+      for (const page of recent) {
+        addHistoryAction(page.title || page.url, () => navigate(page.url));
+        historyActions.lastElementChild.title = page.url;
+      }
+    }
+    addHistoryAction('Back', closeHistory);
+    if (!historyDialog.open) historyDialog.showModal();
+    historyActions.firstElementChild.focus();
+    setTitle('Browser Home · History');
+  }
+  historyDialog.addEventListener('cancel', event => { event.preventDefault(); closeHistory(); });
+
+  function moveSelection(direction) {
+    if (historyDialog.open) {
+      const buttons = [...historyActions.children];
+      const index = buttons.indexOf(document.activeElement);
+      const step = direction === 'up' || direction === 'left' ? -1 : 1;
+      const next = index < 0 ? (step < 0 ? buttons.length - 1 : 0)
+                             : (index + step + buttons.length) % buttons.length;
+      buttons[next]?.focus();
+      return;
+    }
+    const active = document.activeElement;
+    if (!navigation.includes(active)) { field.focus(); return; }
+    const center = element => {
+      const rect = element.getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, rect };
+    };
+    const origin = center(active);
+    let best = active, bestScore = Infinity;
+    for (const element of navigation) {
+      if (element === active) continue;
+      const target = center(element), dx = target.x - origin.x, dy = target.y - origin.y;
+      const horizontal = direction === 'left' || direction === 'right';
+      const primary = horizontal ? dx : dy;
+      if ((direction === 'left' || direction === 'up') ? primary >= -1 : primary <= 1) continue;
+      const axis = horizontal ? 'top' : 'left', size = horizontal ? 'height' : 'width';
+      if (Math.min(origin.rect[axis] + origin.rect[size], target.rect[axis] + target.rect[size])
+          <= Math.max(origin.rect[axis], target.rect[axis])) continue;
+      const score = Math.abs(primary) + 4 * Math.abs(horizontal ? dy : dx);
+      if (score < bestScore) { best = element; bestScore = score; }
+    }
+    best.focus();
+  }
+  field.addEventListener('focus', () => {
+    if (!leaving && !historyDialog.open) setTitle('Browser Home · Address');
+  });
+  field.addEventListener('blur', () => {
+    if (!leaving && !historyDialog.open) setTitle('Browser Home');
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      if (back.hidden && !historyDialog.open && !loading) return;
+      event.preventDefault();
+      if (historyDialog.open || loading) closeHistory();
+      else back.click();
+      return;
+    }
+    if (event.key === 'F21' || event.key === 'F24') {
+      event.preventDefault();
+      if (historyDialog.open || loading) { closeHistory(); return; }
+      const activeLink = document.activeElement.closest('nav a');
+      showHistory(event.key === 'F24' ? null : activeLink, event.key === 'F24');
+      return;
+    }
+    const direction = {F13:'left', F14:'right', F15:'up', F16:'down'}[event.key];
+    if (direction) { event.preventDefault(); moveSelection(direction); }
+    if (event.key === 'Tab' && !historyDialog.open) {
+      event.preventDefault();
+      const current = navigation.indexOf(document.activeElement);
+      const next = current < 0 ? (event.shiftKey ? navigation.length - 1 : 0)
+                              : (current + (event.shiftKey ? -1 : 1) + navigation.length) % navigation.length;
+      navigation[next].focus();
+    }
+    if (event.key === 'F20' && !historyDialog.open) { event.preventDefault(); field.focus(); field.select(); }
+  });
+  function openUrl(value) {
+    const raw = value.trim();
+    if (!raw) return '';
+    if (/^https?:\/\//i.test(raw)) {
+      try { return new URL(raw).href; } catch (_) { return ''; }
+    }
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ||
+        /^(javascript|data|vbscript|blob|file|about|mailto|tel|ftp|sftp|ssh):/i.test(raw)) return '';
+    const address = raw.startsWith('//') ? raw.slice(2) : raw;
+    const authority = address.split(/[/?#\\]/, 1)[0];
+    const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
+    const m = hostPort.match(/:(\d+)$/);
+    const explicitPort = m ? Number(m[1]) : null;
+    try {
+      const u = new URL('http://' + address);
+      if (!u.hostname || /\s/.test(hostPort)) return '';
+      const host = u.hostname;
+      const [a, b] = host.split('.', 2).map(Number);
+      const localIPv4 = /^\d+\.\d+\.\d+\.\d+$/.test(host) &&
+        (a === 127 || a === 10 || (a === 192 && b === 168) || (a === 169 && b === 254) ||
+         (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127) || host === '0.0.0.0');
+      const local = (!host.includes('.') && !host.startsWith('[')) || host.endsWith('.local') ||
+        localIPv4 || host === '[::]' || host === '[::1]' || /^\[f(?:e[89ab]|[cd][0-9a-f])[0-9a-f]:/.test(host);
+      if (explicitPort === 80 || (local && explicitPort !== 443)) return u.href;
+      return new URL('https://' + address).href;
+    } catch (_) { return ''; }
+  }
+  document.getElementById('go').addEventListener('submit', event => {
+    event.preventDefault();
+    const target = openUrl(field.value);
+    if (target) location.href = target;
+  });
+  searchBtn.addEventListener('click', () => {
+    const raw = field.value.trim();
+    if (raw) location.href = 'https://duckduckgo.com/?q=' + encodeURIComponent(raw);
+  });
+  for (const link of document.querySelectorAll('nav a')) {
+    link.addEventListener('click', event => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      showHistory(link, false, true);
+    });
+  }
+  // The controller bridge watches this title and returns to the launcher, as B does.
+  back.addEventListener('click', () => {
+    if (leaving) return;
+    leaving = true;
+    loading = false;
+    const request = ++requestNumber;
+    setTitle('Browser Home · Back');
+    window.close();
+    setTimeout(() => {
+      if (!leaving || request !== requestNumber) return;
+      leaving = false;
+      setTitle('Browser Home');
+    }, 2000);
+  });
+  document.querySelector('nav a').focus();
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    painted = true;
+    document.title = pendingTitle;
+  }));
+  const route = new URLSearchParams(location.hash.slice(1));
+  if (location.hash) {
+    history.replaceState(null, '', location.pathname + location.search);
+    const sites = document.querySelectorAll('nav a');
+    if (route.has('address')) field.focus();
+    else if (route.has('site')) {
+      const tile = sites[route.get('site')];
+      tile?.focus();
+      tile?.click();
+    } else if (route.has('recent')) {
+      const site = sites[route.get('recent')];
+      if (site) site.focus();
+      showHistory(site || null);
+    }
+  }
+</script>
+</html>
