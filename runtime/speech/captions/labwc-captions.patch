@@ -1,0 +1,15 @@
+--- rc.xml
++++ rc.xml
+@@ -20,6 +20,12 @@
+     <keybind key="A-W-h">
+       <action name="HideCursor" />
+     </keybind>
++    <keybind key="F23" overrideInhibition="yes">
++      <action name="If">
++        <query identifier="claw-browser" />
++        <then><action name="Execute" command="/usr/bin/wtype -M alt -M shift -k z -m shift -m alt" /></then>
++      </action>
++    </keybind>
+     <keybind key="F22" overrideInhibition="yes">
+       <action name="Execute" command="/home/claw/.local/bin/claw-dictation toggle" />
+     </keybind>

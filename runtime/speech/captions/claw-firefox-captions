@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+npu=$root/../npu
+runtime=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+[ "$#" -eq 2 ] || exit 2
+[ -x "$npu/claw-npu-speech" ] && [ -x "$root/../claw-caption-overlay" ] || exit 0
+exec 8>"$runtime/claw-firefox-captions.lock"
+flock -n 8 || exit 0
+cache_root=${XDG_CACHE_HOME:-$HOME/.cache}
+variant=small
+large=large-v3-int4-10s
+if [ -r "$npu/whisper-$large/openvino_encoder_model.xml" ] &&
+   [ -r "$cache_root/claw-speech-$large/.ready" ]; then
+    variant=$large
+elif [ -r "$npu/whisper-medium-int4/openvino_encoder_model.xml" ]; then
+    variant=medium-int4
+fi
+export CLAW_SPEECH_NPU_MODEL="${CLAW_SPEECH_NPU_MODEL:-$npu/whisper-$variant}"
+export CLAW_SPEECH_NPU_CACHE="${CLAW_SPEECH_NPU_CACHE:-$cache_root/claw-speech-$variant}"
+app=/opt/claw-app-runtime/usr
+legacy=/run/claw/apps/usr
+export PATH="$legacy/bin:$app/bin:$PATH"
+export LD_LIBRARY_PATH="$legacy/lib:$app/lib:$app/lib/pulseaudio:$npu/lib:$npu/py/openvino/libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PYTHONHOME="$app"
+export PYTHONPATH="$root:$npu:$npu/py"
+export PYTHONDONTWRITEBYTECODE=1
+exec "$app/lib/ld-linux-x86-64.so.2" --library-path "$app/lib" "$app/bin/python3" \
+    "$root/caption_controller.py" --browser-pid "$1" --app-id "$2" \
+    --speech "$npu/claw-npu-speech" --overlay "$root/../claw-caption-overlay" \
+    --vad-model "$npu/silero-vad.onnx"

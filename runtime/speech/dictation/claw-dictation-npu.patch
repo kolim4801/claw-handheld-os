@@ -1,0 +1,69 @@
+--- a/services/claw-dictation.c
++++ b/services/claw-dictation.c
+@@ -6,7 +6,7 @@
+  *
+  * The first tap starts a worker that records the microphone with pw-record
+  * (max 45 s), the next tap finishes the recording (a tap while recognising
+- * cancels). whisper-cli (Vulkan build, CPU build as fallback) transcribes
++ * cancels). OpenVINO NPU, Vulkan and CPU (in that order) transcribe
+  * locally, and wtype types the text only while the original text field still
+  * has the focus (wlrctl); otherwise the text waits for an explicit Mic
+  * confirmation. Progress is shown with notify-send. State lives in
+@@ -45,6 +45,7 @@
+ 
+ #define LIMIT 45
+ #define MIC "alsa_input.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Mic1__source"
++#define NPU "/opt/claw-sdl-launcher/integration/speech/npu/claw-npu-speech"
+ #define GPU "/opt/claw-whisper-candidate-20261001/build-vulkan/bin/whisper-cli"
+ #define CPU "/opt/claw-whisper-candidate-20261001/build/bin/whisper-cli"
+ #define CLEAN_CAP (4096 * 4 + 1)
+@@ -55,7 +56,7 @@
+ #define TRY(call) do { int rc_ = (call); if (rc_) return rc_; } while (0)
+ 
+ static char runtime[PATH_MAX], state_path[PATH_MAX], state_new[PATH_MAX], home[PATH_MAX];
+-static char model[PATH_MAX], vad[PATH_MAX], gpu_cli[PATH_MAX], cpu_cli[PATH_MAX], self_path[PATH_MAX];
++static char model[PATH_MAX], vad[PATH_MAX], npu_cli[PATH_MAX], gpu_cli[PATH_MAX], cpu_cli[PATH_MAX], self_path[PATH_MAX];
+ static char out_buf[1 << 20];
+ static size_t out_len;
+ static char first_focus[1 << 20], current_focus[1 << 20], text_buf[CLEAN_CAP], escaped[CLEAN_CAP * 6];
+@@ -1186,8 +1187,12 @@
+     }
+     TRY(save_state("transcribing", "focus", first_focus, first_len));
+     TRY(notice_show("RECOGNIZING", "Local processing \xc2\xb7 tap Mic to cancel"));
+-    for (int gpu = 1; gpu >= 0; gpu--) {
+-        char *backend[] = {gpu ? gpu_cli : cpu_cli, (char *)"-m", model, (char *)"-t", (char *)"4", (char *)"-p",
++    for (int device = 2; device >= 0; device--) {
++        if (device == 2 && access(npu_cli, X_OK) != 0) continue;
++        const int gpu = device == 1;
++        char *npu[] = {(char *)"/usr/bin/timeout", (char *)"-k", (char *)"1", (char *)"12",
++                       npu_cli, (char *)"transcribe", audio, NULL};
++        char *whisper[] = {gpu ? gpu_cli : cpu_cli, (char *)"-m", model, (char *)"-t", (char *)"4", (char *)"-p",
+                            (char *)"1", (char *)"--vad", (char *)"-vm", vad, (char *)"-l", (char *)"auto",
+                            (char *)"-nt", (char *)"-np", (char *)"-f", audio,
+                            (char *)(gpu ? "--device" : "-ng"), (char *)(gpu ? "0" : NULL), NULL};
+@@ -1195,7 +1200,7 @@
+         if (out_fd < 0) return ERR;
+         const int err_fd = open(err, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+         if (err_fd < 0) { close(out_fd); return ERR; }
+-        rc = spawn(&running, backend, 0, INHERIT, out_fd, err_fd, 0);
++        rc = spawn(&running, device == 2 ? npu : whisper, 0, INHERIT, out_fd, err_fd, 0);
+         if (rc == OK) rc = wait_loop(150, "RECOGNIZING", "Local processing \xc2\xb7 tap Mic to cancel", 0);
+         close(out_fd);
+         close(err_fd);
+@@ -1204,6 +1209,7 @@
+         code = exit_code(&running);
+         running.pid = 0;
+         TRY(clean_file(out, text_buf, &len));
++        if (device == 2 && (code != 0 || !len)) continue;
+         if (len) TRY(retain_text(text_buf, len));
+         if (code == 0) break;
+     }
+@@ -1340,7 +1346,7 @@
+     if (join(state_path, runtime, "/claw-dictation.json") || join(state_new, runtime, "/claw-dictation.new") ||
+         join(home, root, "/home/claw") || join(model, home, "/.local/share/claw-speech/models/ggml-large-v3-turbo-q5_0.bin") ||
+         join(vad, home, "/.local/share/claw-speech/models/ggml-silero-v6.2.0.bin") ||
+-        join(gpu_cli, root, GPU) || join(cpu_cli, root, CPU) || join(lock_path, runtime, "/claw-dictation.launch.lock"))
++        join(npu_cli, root, NPU) || join(gpu_cli, root, GPU) || join(cpu_cli, root, CPU) || join(lock_path, runtime, "/claw-dictation.launch.lock"))
+         return 1;
+     ssize_t self = readlink("/proc/self/exe", self_path, sizeof self_path - 1);
+     if (self < 0) return 1;

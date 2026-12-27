@@ -1,0 +1,165 @@
+--- services/claw-bridge.c
++++ services/claw-bridge.c
+@@ -52,12 +52,12 @@
+ 
+ enum key {
+     K_NONE, K_RETURN, K_TAB, K_ESCAPE, K_LEFT, K_RIGHT, K_UP, K_DOWN, K_PAGE_UP,
+-    K_PAGE_DOWN, K_HOME, K_F13, K_F14, K_F15, K_F16, K_F20, K_F21, K_F24, K_C, K_R, K_MINUS,
++    K_PAGE_DOWN, K_HOME, K_F13, K_F14, K_F15, K_F16, K_F20, K_F21, K_F23, K_F24, K_C, K_R, K_MINUS,
+     K_EQUAL, K_COUNT
+ };
+ static const char *const key_names[K_COUNT] = {
+     "", "Return", "Tab", "Escape", "Left", "Right", "Up", "Down", "Page_Up",
+-    "Page_Down", "Home", "F13", "F14", "F15", "F16", "F20", "F21", "F24", "c", "r", "minus", "equal",
++    "Page_Down", "Home", "F13", "F14", "F15", "F16", "F20", "F21", "F23", "F24", "c", "r", "minus", "equal",
+ };
+ enum { MOD_SHIFT = 1, MOD_CTRL = 4, MOD_ALT = 8 };
+ 
+@@ -263,7 +263,7 @@
+             }
+             return;
+         }
+-        if (code == BTN_TL && !home) combo(MOD_ALT, K_LEFT);
++        if (code == BTN_TL) type_key(K_F23, false);
+         else if (code == BTN_WEST || code == BTN_NORTH) {
+             if (home) { type_key(K_F20, false); show_keyboard(); }
+             else if (code == BTN_WEST) browser_home();
+@@ -760,6 +760,11 @@
+ 
+ static enum mode mode = M_NONE;
+ static bool home_mode, back_sent, active = true;
++static bool watching_pads;
++
++static bool needs_pads(void) {
++    return active || mode_from_title(last_title) == M_BROWSER;
++}
+ 
+ static void release_pads(void) {
+     for (int i = 0; i < pad_count; ++i)
+@@ -775,6 +780,12 @@
+ 
+ // What the former 0.25 s focus tick did, now run on every focus/app change.
+ static void focus_update(void) {
++    const bool needed = needs_pads();
++    if (needed != watching_pads) {
++        watching_pads = needed;
++        if (needed) scan_pads();
++        else close_pads();
++    }
+     enum mode new_mode = active ? mode_from_title(last_title) : M_NONE;
+     const bool new_home = new_mode == M_BROWSER && browser_on_home();
+     const bool passthru = browser_controller_passthrough(new_mode);
+@@ -810,13 +821,21 @@
+ }
+ 
+ static void handle_pad_event(struct pad *pad, const struct input_event *event, long long now) {
++    if (!active) {
++        // Firefox can outlive the launcher app flag. Observe only a fresh LB press.
++        if (event->type == EV_KEY && event->code == BTN_TL && event->value == 1 &&
++            mode_from_title(last_title) == M_BROWSER && !ops.keyboard_visible() &&
++            ops.target() == M_BROWSER)
++            ops.key(K_F23, 0);
++        return;
++    }
+     if (mode == M_NONE) return;
+     if (!pad->grabbed) {
+-        // The pointer profile leaves B and RB to the bridge.
++        // The pointer profile leaves B and both shoulders to the bridge.
+         if (browser_controller_passthrough(mode) && event->type == EV_KEY && event->value == 1) {
+             int a, b;
+             face_buttons(pad->vendor, &a, &b);
+-            if (event->code == b || event->code == BTN_TR)
++            if (event->code == b || event->code == BTN_TR || event->code == BTN_TL)
+                 button(event->code, mode, pad->vendor, pad->name);
+         }
+         return;
+@@ -939,7 +958,6 @@
+     if (hotplug >= 0 && inotify_add_watch(hotplug, "/dev/input", IN_CREATE | IN_ATTRIB) < 0) { close(hotplug); hotplug = -1; }
+ 
+     active = app_running();
+-    if (active) scan_pads();
+     focus_update();
+     for (;;) {
+         while (wl_display_prepare_read(display) != 0) wl_display_dispatch_pending(display);
+@@ -962,19 +980,16 @@
+         }
+         if (wl_display_dispatch_pending(display) < 0) break;
+         if (ready > 0 && fds[1].revents & POLLIN && relevant_state_event(watch)) {
+-            const bool was = active;
+             active = app_running();
+-            if (active && !was) scan_pads();
+             focus_changed = true;
+         }
+-        if (ready > 0 && hotplug >= 0 && fds[2].revents & POLLIN && input_hotplug(hotplug) && active) {
++        if (ready > 0 && hotplug >= 0 && fds[2].revents & POLLIN && input_hotplug(hotplug) && watching_pads) {
+             scan_pads();
+             focus_changed = true;  // grab new pads
+         }
+         if (focus_changed) {
+             focus_changed = false;
+             focus_update();
+-            if (!active && mode == M_NONE) close_pads();  // nothing needs them: read them twice never
+         }
+         const long long tick = now_ms();
+         for (int i = count - 1; i >= first_pad; --i) {
+--- services/tests/claw_bridge_test.c
++++ services/tests/claw_bridge_test.c
+@@ -177,15 +177,15 @@
+     button(BTN_NORTH, M_BROWSER, XBOX, "pad");
+     button(BTN_SOUTH, M_BROWSER, XBOX, "pad");
+     button(BTN_START, M_BROWSER, XBOX, "pad");
+-    CHECK(strcmp(log_buffer, "key:alt+Left,key:alt+Home,key:ctrl+r,key:Return,key:Tab") == 0);
++    CHECK(strcmp(log_buffer, "key:F23,key:alt+Home,key:ctrl+r,key:Return,key:Tab") == 0);
+     CHECK(browser_history_until > now_ms());
+     log_buffer[0] = 0;
+     button(BTN_WEST, M_BROWSER, XBOX, "pad");  // away from home: Alt+Home, then the address field
+     CHECK(strcmp(log_buffer, "key:alt+Home,key:F20,signal:show") == 0);
+     log_buffer[0] = 0;
+     snprintf(last_title, sizeof last_title, "claw-browser: browser home");
+-    button(BTN_TL, M_BROWSER, XBOX, "pad");  // no history navigation on Browser Home
+-    CHECK(strcmp(log_buffer, "") == 0);
++    button(BTN_TL, M_BROWSER, XBOX, "pad");  // captions on Browser Home
++    CHECK(strcmp(log_buffer, "key:F23") == 0);
+ }
+ 
+ static void terminal_buttons(void) {
+@@ -341,12 +341,39 @@
+     strcpy(last_title, "claw-browser: example");
+     mode = M_BROWSER;
+     struct pad ungrabbed = {.vendor = XBOX, .name = "pad"};
++    struct input_event lb = {.type = EV_KEY, .code = BTN_TL, .value = 1};
++    handle_pad_event(&ungrabbed, &lb, now_ms());
++    lb.value = 2;
++    handle_pad_event(&ungrabbed, &lb, now_ms());
++    lb.value = 0;
++    handle_pad_event(&ungrabbed, &lb, now_ms());
++    CHECK(strcmp(log_buffer, "key:F23") == 0);
++    log_buffer[0] = 0;
+     struct input_event rb = {.type = EV_KEY, .code = BTN_TR, .value = 1};
+     handle_pad_event(&ungrabbed, &rb, now_ms());
+     strcpy(last_title, "claw-browser: browser home");
+     focus_update();
+     focus_update();
+     CHECK(strcmp(log_buffer, "key:alt+Home,key:F24") == 0);
++    reset(M_BROWSER, false);
++    active = false;
++    strcpy(last_title, "claw-browser: video");
++    CHECK(needs_pads());
++    lb.value = 1;
++    handle_pad_event(&ungrabbed, &lb, now_ms());
++    handle_pad_event(&ungrabbed, &rb, now_ms());
++    lb.value = 0;
++    handle_pad_event(&ungrabbed, &lb, now_ms());
++    lb.value = 2;
++    handle_pad_event(&ungrabbed, &lb, now_ms());
++    lb.value = 1;
++    active_target = M_NONE;
++    handle_pad_event(&ungrabbed, &lb, now_ms());
++    strcpy(last_title, "game: example");
++    CHECK(!needs_pads());
++    handle_pad_event(&ungrabbed, &lb, now_ms());
++    CHECK(strcmp(log_buffer, "key:F23") == 0);
++    active = true;
+     terminal_buttons();
+     ai_buttons();
+     setup_overlay_buttons();

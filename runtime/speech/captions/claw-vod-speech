@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Private Firefox native-messaging bridge. Only bounded 16 kHz mono s16le PCM crosses it."""
+import asyncio
+import base64
+import contextlib
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import stat
+import struct
+import sys
+import tempfile
+import time
+import wave
+
+ADDON = "video-quality@claw-buildroot.local"
+LIMIT = 460_100
+STARTUP_TIMEOUT = 60
+INFER_TIMEOUT = 25
+ROOT = Path(__file__).resolve().parent
+NPU = Path("/opt/claw-sdl-launcher/integration/speech/npu")
+ACTIVE_PATH = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "claw-vod-speech.active"
+WORKER_ERRORS = (RuntimeError, ValueError, TimeoutError, OSError, EOFError, KeyError, TypeError)
+
+
+async def kill(proc):
+    if proc and proc.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), 2)
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
+
+
+class Speech:
+    LOG_PATH = Path("/tmp/claw-vod-speech-npu.log")
+    MAX_LOG_BYTES = 1024 * 1024
+    proc = None
+
+    @contextlib.contextmanager
+    def open_log(self):
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(self.LOG_PATH, flags, 0o600), "ab", buffering=0) as log:
+            info = os.fstat(log.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise OSError("Expected a regular diagnostic log")
+            os.fchmod(log.fileno(), 0o600)
+            if info.st_size > self.MAX_LOG_BYTES:
+                os.ftruncate(log.fileno(), 0)
+            yield log
+
+    def log_event(self, event, **fields):
+        # Callers pass only event names, durations and exception classes.
+        timestamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        entry = json.dumps({"timestamp": timestamp, "event": event, **fields})
+        with contextlib.suppress(OSError), self.open_log() as log:
+            log.write((entry + "\n").encode())
+
+    def mark_active(self):
+        with contextlib.suppress(OSError):
+            ACTIVE_PATH.touch(mode=0o600)
+
+    async def stop(self):
+        with contextlib.suppress(OSError):
+            ACTIVE_PATH.unlink(missing_ok=True)
+        proc, self.proc = self.proc, None
+        if proc is not None:
+            cleanup = asyncio.create_task(kill(proc))
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                await cleanup
+                raise
+
+    async def work(self, raw, encoded, timed=False, epoch=None):
+        self.mark_active()
+        try:
+            if sys.platform == "darwin":
+                async with asyncio.timeout(INFER_TIMEOUT):
+                    return await self.whisper_cli(raw)
+            for attempt in range(2):
+                if self.proc is None:
+                    await self.start()
+                try:
+                    async with asyncio.timeout(INFER_TIMEOUT):
+                        return await self.exchange(encoded, timed, epoch)
+                except WORKER_ERRORS as error:
+                    if attempt:
+                        raise
+                    await self.stop()
+                    self.log_event("worker_retry", reason=type(error).__name__)
+        except (*WORKER_ERRORS, asyncio.CancelledError):
+            await self.stop()
+            raise
+
+    async def whisper_cli(self, raw):
+        model = ROOT.parent / "speech-upgrade/ggml-large-v3-q5_0.bin"
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = Path(tmp) / "clip.wav"
+            with wave.open(str(audio), "wb") as w:
+                w.setparams((1,2,16000,0,"NONE","not compressed"))
+                w.writeframes(raw)
+            self.proc = await asyncio.create_subprocess_exec("/opt/homebrew/bin/whisper-cli", "-m", str(model), "-f", str(audio),
+                "-l","auto","-tr","-ac","512","-mc","0","-nt","-np","-t","3",
+                stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+            out,_ = await self.proc.communicate()
+            if self.proc.returncode: raise RuntimeError()
+            self.proc = None
+            return {"text": out.decode().strip()}
+
+    async def start(self):
+        self.mark_active()
+        started = time.monotonic()
+        self.log_event("worker_start")
+        try:
+            variant="large-v3-int4-10s"
+            cache=Path(os.environ.get("XDG_CACHE_HOME",Path.home()/".cache"))/("claw-speech-"+variant)
+            if not (cache/".ready").is_file(): raise RuntimeError()
+            env=dict(os.environ,ZE_ENABLE_ALT_DRIVERS=str(NPU/"lib/libze_intel_npu.so.1"),LD_LIBRARY_PATH=f"{NPU}/lib:{NPU}/py/openvino/libs",
+                PYTHONPATH=str(NPU/"py"),CLAW_SPEECH_NPU_MODEL=str(NPU/("whisper-"+variant)),CLAW_SPEECH_NPU_LID=str(NPU/"whisper-tiny"),
+                CLAW_SPEECH_NPU_CACHE=str(cache),OPENBLAS_NUM_THREADS="1",CLAW_SPEECH_READY_HANDSHAKE="1")
+            env.pop("PYTHONHOME",None)
+            with self.open_log() as log:
+                self.proc=await asyncio.create_subprocess_exec("/usr/bin/python3",str(NPU/"backend.py"),"serve",env=env,
+                        stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=log)
+            async with asyncio.timeout(STARTUP_TIMEOUT):
+                ready = await self.read_reply()
+            if ready.get("ready") is not True:
+                raise RuntimeError("Invalid worker handshake")
+        except TimeoutError:
+            self.log_event("worker_startup_timeout", elapsed_ms=int((time.monotonic() - started) * 1000))
+            raise
+        except WORKER_ERRORS as error:
+            self.log_event("worker_startup_error", reason=type(error).__name__)
+            raise
+        self.log_event("worker_ready", elapsed_ms=int((time.monotonic() - started) * 1000))
+
+    async def read_reply(self):
+        line = await self.proc.stdout.readline()
+        if not line:
+            raise EOFError("Worker closed stdout")
+        reply = json.loads(line)
+        if not isinstance(reply, dict):
+            raise RuntimeError("Invalid worker reply")
+        return reply
+
+    async def exchange(self, encoded, timed, epoch):
+        task = "captions-timed" if timed else "captions"
+        self.proc.stdin.write((json.dumps({"task": task, "pcm": encoded, "epoch": epoch}) + "\n").encode())
+        await self.proc.stdin.drain()
+        reply = await self.read_reply()
+        if "error" in reply:
+            raise RuntimeError("Worker inference failed")
+        if timed:
+            segments = reply["segments"]
+            if not isinstance(segments, list) or any(
+                not isinstance(segment, dict) or not isinstance(segment.get("text"), str) for segment in segments
+            ):
+                raise RuntimeError("Invalid worker segments")
+            if any(s.get("text", "").strip() for s in segments):
+                self.mark_active()
+            return {"segments": [dict(segment, text=segment["text"][:4096]) for segment in segments]}
+        if not isinstance(reply.get("text"), str):
+            raise RuntimeError("Invalid worker text")
+        if reply["text"].strip():
+            self.mark_active()
+        return {"text": reply["text"][:4096]}
+
+
+async def main():
+    if len(sys.argv)<3 or sys.argv[2]!=ADDON: return
+    reader=asyncio.StreamReader()
+    await asyncio.get_running_loop().connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader),sys.stdin.buffer)
+    speech=Speech()
+    def write(result):
+        out=json.dumps(result).encode()
+        sys.stdout.buffer.write(struct.pack("=I",len(out))+out);sys.stdout.buffer.flush()
+    async def request(message, pcm, timed):
+        result={"id":message["id"],"epoch":message["epoch"]}
+        try:
+            result.update(await speech.work(pcm, message["pcm"], timed, epoch=message["epoch"]))
+        except WORKER_ERRORS as error:
+            speech.log_event("request_failed", reason=type(error).__name__)
+            result["error"]="Local speech inference failed."
+        write(result)
+    async def read():
+        size=struct.unpack("=I",await reader.readexactly(4))[0]
+        if not 1<=size<=LIMIT: raise ValueError()
+        message=json.loads(await reader.readexactly(size))
+        if message == {"type": "provider-captions"}:
+            return None
+        fields={"pcm","id","epoch"}
+        timed=message.get("timing") is True
+        if set(message)!=(fields|{"timing"} if timed else fields) or any(
+            type(message[k]) is not int or not 0<=message[k]<2**53 for k in ("id","epoch")
+        ): raise ValueError()
+        pcm=base64.b64decode(message["pcm"],validate=True)
+        if not 2<=len(pcm)<=332800 or len(pcm)%2: raise ValueError()
+        return message,pcm,timed
+    provider_path = ACTIVE_PATH.with_name(f"claw-provider-captions.{os.getpid()}.active")
+    serving_provider = serving_speech = False
+    incoming=asyncio.create_task(read());running=pending=None
+    try:
+        while True:
+            tasks={incoming}|({running} if running else set())
+            done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+            if running in done:
+                running.result();running=None
+                if pending is not None:
+                    running=asyncio.create_task(request(*pending));pending=None
+            if incoming in done:
+                msg=incoming.result()
+                if msg is None:
+                    if serving_speech:
+                        raise ValueError("Mixed native session")
+                    serving_provider = True
+                    provider_path.touch(mode=0o600)
+                    incoming=asyncio.create_task(read())
+                    continue
+                if serving_provider:
+                    raise ValueError("Mixed native session")
+                serving_speech = True
+                if running:
+                    if pending is not None:
+                        old=pending[0]
+                        write({"id":old["id"],"epoch":old["epoch"],"error":"Superseded"})
+                    pending=msg
+                else:
+                    running=asyncio.create_task(request(*msg))
+                incoming=asyncio.create_task(read())
+    finally:
+        tasks={incoming}|({running} if running else set())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if serving_provider:
+            provider_path.unlink(missing_ok=True)
+        if serving_speech:
+            await speech.stop()
+if __name__=="__main__":
+    try: asyncio.run(main())
+    except (ValueError,TypeError,KeyError,asyncio.IncompleteReadError,BrokenPipeError): pass

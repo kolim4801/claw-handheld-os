@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+base=${CLAW_SPEECH_NPU_BASE:-$root}
+exec /usr/libexec/claw-app-runtime /bin/sh -c '
+    set -eu
+    root=$1 base=$2
+    shift 2
+    export ZE_ENABLE_ALT_DRIVERS="$base/lib/libze_intel_npu.so.1"
+    export LD_LIBRARY_PATH="$base/lib:$base/py/openvino/libs"
+    export PYTHONPATH="$root/py:$base/py"
+    cache_root=${XDG_CACHE_HOME:-$HOME/.cache}
+    large_model=$root/whisper-large-v3-int4-10s
+    large_cache=$cache_root/claw-speech-large-v3-int4-10s
+    if [ "${1:-}" = transcribe ] && [ -z "${CLAW_SPEECH_NPU_MODEL:-}" ] &&
+       [ -z "${CLAW_SPEECH_NPU_CACHE:-}" ] && [ -r "$large_model/openvino_encoder_model.xml" ] &&
+       [ -r "$large_cache/.ready" ]; then
+        export CLAW_SPEECH_NPU_MODEL=$large_model
+        export CLAW_SPEECH_NPU_CACHE=$large_cache
+    fi
+    export CLAW_SPEECH_NPU_MODEL="${CLAW_SPEECH_NPU_MODEL:-$root/whisper-small}"
+    export CLAW_SPEECH_NPU_LID="${CLAW_SPEECH_NPU_LID:-$root/whisper-tiny}"
+    export CLAW_SPEECH_NPU_CACHE="${CLAW_SPEECH_NPU_CACHE:-$cache_root/claw-speech-npu}"
+    export OPENBLAS_NUM_THREADS=1
+    exec python3 "$root/backend.py" "$@"
+' claw-npu-speech "$root" "$base" "$@"
